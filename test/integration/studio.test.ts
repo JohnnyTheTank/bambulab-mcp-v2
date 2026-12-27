@@ -532,6 +532,41 @@ describe("slice_model", () => {
     expect(r.data!.project_settings).toEqual({ outer_wall_line_width: "0.5" });
   });
 
+  it("leaves the nozzles of a project out for a printer with two", async () => {
+    const preset = path.join(t.studio!.systemPresets, "machine", "Bambu Lab A1 0.4 nozzle.json");
+    const areas = ["0x0,256x0,256x256,0x256", "20.5x0,256x0,256x256,20.5x256"];
+    await writeFile(
+      preset,
+      JSON.stringify({
+        ...JSON.parse(await readFile(preset, "utf8")),
+        nozzle_diameter: ["0.4", "0.4"],
+        extruder_printable_area: areas,
+      }),
+    );
+    c = await connect(t, { reports: { a1: { ...IDLE_REPORT, nozzle_diameter: "0.4" } } });
+    const slice = async (name: string, settings: object) => {
+      const r = await c.call("slice_model", {
+        printer: "a1",
+        file: await saved(name, { ...OWN, ...settings }),
+      });
+      expect(r.isError, r.text).toBe(false);
+      const given = c.runner.runs.at(-1)!;
+      expect(c.runner.projects.at(-1)).not.toHaveProperty("extruder_nozzle_stats");
+      return { text: r.text, arrange: given[given.indexOf("--arrange") + 1] };
+    };
+    // The same bed, but not every nozzle reaches all of it.
+    const single = await slice("single.3mf", {
+      printer_model: "Bambu Lab P1S",
+      extruder_nozzle_stats: [],
+      extruder_printable_area: [],
+    });
+    expect(single.arrange).toBe("1");
+    expect(single.text).toMatch(/made for a Bambu Lab P1S\. Not every nozzle of the Bambu Lab A1 reaches/);
+    const own = { extruder_nozzle_stats: ["Standard#1", "High Flow#1"] };
+    for (const reach of [{ extruder_printable_area: areas }, {}])
+      expect((await slice("double.3mf", { ...own, ...reach })).arrange).toBe("2");
+  });
+
   it("names a filament of the project that no preset or spool matches", async () => {
     c = await connect(t);
     const other = await saved("other.3mf", {

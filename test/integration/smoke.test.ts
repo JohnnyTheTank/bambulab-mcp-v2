@@ -107,7 +107,11 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
   beforeEach(async () => {
     t = await testEnv({
       env: { BAMBU_ALLOW_PRINT: "1" },
-      printers: { ...PRINTERS, h2d: { ...PRINTERS.a1, model: "H2D", nozzle_mm: 0.4 } },
+      printers: {
+        ...PRINTERS,
+        h2d: { ...PRINTERS.a1, model: "H2D", nozzle_mm: 0.4 },
+        x2d: { ...PRINTERS.a1, model: "X2D", nozzle_mm: 0.4 },
+      },
     });
     c = await connect(t, {
       studio: real!,
@@ -119,6 +123,7 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
         ]),
         a1mini: report("0.6"),
         h2d: report("0.4"),
+        x2d: report("0.4"),
       },
     });
     cube = path.join(t.dir, "cube.stl");
@@ -336,7 +341,10 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
     });
     const compared = await c.call("slice_model", { printer: "a1", file: unlisted });
     expect(compared.isError, compared.text).toBe(false);
-    expect(compared.data).toMatchObject({ ...own, print_seconds: again.data!.print_seconds });
+    expect(compared.data).toMatchObject(own);
+    // On Linux the time of the same project differs by a second from run to run.
+    const [time, before] = [compared, again].map((r) => r.data!.print_seconds as number);
+    expect(Math.abs(time! - before!)).toBeLessThanOrEqual(2);
     expect(compared.text).toMatch(/names a script/);
     expect(existsSync(marker)).toBe(false);
     // Another printer and nozzle, and a preset of the caller's choice.
@@ -352,6 +360,36 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
     expect(JSON.parse(await readEntryText(plain.data!.output as string, SETTINGS)).brim_type).toBe(
       "auto_brim",
     );
+  });
+
+  it("slices a project for one nozzle on printers with two", async () => {
+    const dot = path.join(t.dir, "dot.stl");
+    await writeFile(dot, stl([14, 0, 0, 6, 6, 6]));
+    // Two filaments, so there is a prime tower. The X2D's bed is as large as the A1's, but its second
+    // nozzle does not reach the left edge.
+    const file = await project(
+      "single",
+      await sliced({
+        file: cube,
+        file_filament: 1,
+        more_files: [{ file: dot, filament: 2 }],
+        assemble: true,
+        filaments: ["Bambu PLA Basic", "Bambu PLA Matte"],
+      }),
+    );
+    const settings = JSON.parse(await readEntryText(file, SETTINGS));
+    expect(settings.extruder_nozzle_stats).toEqual([]);
+    const runs = await Promise.all(["h2d", "x2d"].map((printer) => c.call("slice_model", { printer, file })));
+    for (const r of runs) {
+      expect(r.isError, r.text).toBe(false);
+      expect(r.text).toMatch(/arranged anew/);
+      expect(r.data!.filaments).toHaveLength(2);
+    }
+    // One made for the printer itself keeps its layout.
+    const own = await project("double", runs[1]!.data!.output as string);
+    const again = await c.call("slice_model", { printer: "x2d", file: own });
+    expect(again.isError, again.text).toBe(false);
+    expect(again.text).not.toMatch(/arranged anew/);
   });
 
   it("never takes G-code or printer settings from a project", async () => {

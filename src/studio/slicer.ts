@@ -270,6 +270,10 @@ interface Project {
   /** The printer the project was made for, and its bed as the presets write it. */
   printer?: string;
   bed?: string;
+  /** What each nozzle reaches of the bed; empty for one nozzle. */
+  reach?: string;
+  /** It lists the nozzles that are in the printer. */
+  nozzles?: boolean;
   /** Its presets and changed settings; only for projects saved by Bambu Studio. */
   own?: OwnSettings;
   /** Saved by a Bambu Studio before 2.0. */
@@ -288,6 +292,11 @@ const APPLICATION = /(<metadata name="Application">BambuStudio-)(\d+)[\d.]*/;
 const bedOf = (settings: Record<string, unknown>) =>
   // The X2D's preset has a stray space in it.
   settings.printable_area === undefined ? undefined : String(settings.printable_area).replace(/\s+/g, "");
+/** On printers with several nozzles each one reaches another part of the bed; the presets of the others have no list. */
+const reachOf = (settings: Record<string, unknown>) =>
+  String(settings.extruder_printable_area ?? "").replace(/\s+/g, "");
+/** The nozzles that are in the printer, e.g. "Standard#1" for each side. */
+const NOZZLES = "extruder_nozzle_stats";
 
 /** Objects per plate, without the ones that are set to "not printable". */
 export function plateObjects(modelSettings: string, model: string): number[] {
@@ -345,6 +354,8 @@ async function readProject(file: string): Promise<Project> {
     project.colors = ([] as unknown[]).concat(settings.filament_colour ?? []).map(String);
     if (typeof settings.printer_model === "string") project.printer = settings.printer_model;
     project.bed = bedOf(settings);
+    project.reach = reachOf(settings);
+    project.nozzles = NOZZLES in settings;
     project.script = ([] as unknown[]).concat(settings.post_process ?? []).some((s) => String(s).trim());
     if (project.plates.length) project.own = ownSettings(settings);
   } catch {
@@ -723,21 +734,33 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       updates[MODEL_SETTINGS] = replacePlateType(await readEntryText(job.file, MODEL_SETTINGS), plate);
     }
     // The layout of a project fits the bed it was made for; on another one the objects would lie outside.
+    // So can the prime tower on a bed of the same size that not every nozzle reaches all over (X2D).
+    const reach = reachOf(machine);
+    const otherReach =
+      reach !== "" &&
+      project.reach !== reach &&
+      // An older project for this printer has no list.
+      !(project.reach === "" && project.printer === machine.printer_model);
     const otherBed =
       project.plates.length > 0 &&
       project.bed !== undefined &&
-      project.bed !== (bedOf(machine) ?? project.bed);
+      (project.bed !== (bedOf(machine) ?? project.bed) || otherReach);
     const arrange = job.arrange || otherBed;
     // The command line refuses a project with a script, and a script from a file must not run anyway.
     // On another bed it keeps the prime tower where it was, maybe outside, unless the project already
     // names the new printer.
-    if (project.script || (otherBed && base)) {
+    // Its list of nozzles is empty or for another printer: with two nozzles "No valid nozzle found".
+    // Without the list the command line takes the nozzles of the preset.
+    const otherNozzles =
+      project.nozzles && ([] as unknown[]).concat(machine.nozzle_diameter ?? []).length > 1;
+    if (project.script || otherNozzles || (otherBed && base)) {
       const settings = JSON.parse(await readEntryText(job.file, PROJECT_SETTINGS));
       const kept = otherBed && base ? flushing(settings, base) : undefined;
       updates[PROJECT_SETTINGS] = JSON.stringify({
         ...settings,
         ...(kept ? { ...base, ...kept.values, filament_colour: colors } : {}),
         post_process: [],
+        ...(otherNozzles ? { [NOZZLES]: undefined } : {}),
       });
       if (kept?.lost && filaments.length > 1)
         notes.push(
@@ -777,7 +800,9 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     }
     if (otherBed && !job.arrange)
       notes.push(
-        `The project was made for a ${project.printer ?? "printer"} with another bed, so its objects were arranged anew.`,
+        project.bed !== (bedOf(machine) ?? project.bed)
+          ? `The project was made for a ${project.printer ?? "printer"} with another bed, so its objects were arranged anew.`
+          : `The project was made for a ${project.printer ?? "printer"}. Not every nozzle of the ${String(machine.printer_model ?? job.model)} reaches the whole bed, so its objects were arranged anew.`,
       );
     const copied = copyArguments(copies, [model, ...files.slice(1).map((f) => f.file)], project);
     const { x = 0, y = 0, z = 0 } = job.rotate ?? {};
@@ -844,7 +869,8 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
         .split("\n")
         // The line after this one names the setting.
         .filter(
-          (line, i, all) => /error|fail/i.test(line) || /^Param values in .*error/.test(all[i - 1] ?? ""),
+          (line, i, all) =>
+            /error|fail|^No valid /i.test(line) || /^Param values in .*error/.test(all[i - 1] ?? ""),
         )
         .slice(-3)
         .join(" | ");
