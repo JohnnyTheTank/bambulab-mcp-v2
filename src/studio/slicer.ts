@@ -23,6 +23,7 @@ import {
   compareWithPresets,
   flushing,
   type OwnSettings,
+  objectSettings,
   ofFilament,
   oneLine,
   ownSettings,
@@ -270,6 +271,8 @@ interface Project {
   /** The printer the project was made for, and its bed as the presets write it. */
   printer?: string;
   bed?: string;
+  /** The build plate chosen for the whole project, for plates without a type of their own. */
+  bedType?: string;
   /** What each nozzle reaches of the bed; empty for one nozzle. */
   reach?: string;
   /** It lists the nozzles that are in the printer. */
@@ -297,6 +300,8 @@ const reachOf = (settings: Record<string, unknown>) =>
   String(settings.extruder_printable_area ?? "").replace(/\s+/g, "");
 /** The nozzles that are in the printer, e.g. "Standard#1" for each side. */
 const NOZZLES = "extruder_nozzle_stats";
+/** Where the prime tower stands, one value per plate. */
+const TOWER = ["wipe_tower_x", "wipe_tower_y"];
 
 /** Objects per plate, without the ones that are set to "not printable". */
 export function plateObjects(modelSettings: string, model: string): number[] {
@@ -314,6 +319,41 @@ export function plateObjects(modelSettings: string, model: string): number[] {
   );
 }
 
+/**
+ * Puts every object of a project on its plate of a printer with another bed. The command line finds the
+ * plate of an object by its place, in rows of beds with a gap of a fifth, so with another bed size objects
+ * would drop out or land on another plate. In the middle of the plate is enough, they are arranged anew.
+ */
+export function moveToPlates(model: string, modelSettings: string, bed: string): string {
+  const points = bed.split(",").map((point) => point.split("x").map(Number));
+  const [width, depth] = [0, 1].map((axis) => Math.max(...points.map((point) => point[axis] ?? Number.NaN)));
+  if (!(width! > 0) || !(depth! > 0)) return model;
+  const plates = [...modelSettings.matchAll(/<plate>[\s\S]*?<\/plate>/g)].map(([plate]) => plate);
+  const columns = Math.ceil(Math.sqrt(plates.length));
+  const plateOf = new Map<string, number>();
+  for (const [i, plate] of plates.entries())
+    for (const [instance] of plate.matchAll(/<model_instance>[\s\S]*?<\/model_instance>/g))
+      plateOf.set(
+        `${xmlAttribute(instance, "object_id")}/${Number(xmlAttribute(instance, "instance_id") ?? 0)}`,
+        i,
+      );
+  const seen = new Map<string, number>();
+  return model.replace(/<item\b[^>]*>/g, (item) => {
+    const id = /\bobjectid="([^"]*)"/.exec(item)?.[1] ?? "";
+    const instance = seen.get(id) ?? 0;
+    seen.set(id, instance + 1);
+    const plate = plateOf.get(`${id}/${instance}`);
+    // Beside the plates it stays beside them.
+    const x = plate === undefined ? -10 * width! : (plate % columns) * width! * 1.2 + width! / 2;
+    const y = plate === undefined ? 0 : -Math.floor(plate / columns) * depth! * 1.2 + depth! / 2;
+    return item.replace(/\btransform="([^"]*)"/, (whole, text: string) => {
+      const numbers = text.trim().split(/\s+/);
+      if (numbers.length !== 12) return whole;
+      return `transform="${[...numbers.slice(0, 9), x, y, numbers[11]].join(" ")}"`;
+    });
+  });
+}
+
 /** What a 3MF brings along besides its shapes. */
 async function readProject(file: string): Promise<Project> {
   const project: Project = { colors: [], plates: [], plateTypes: [] };
@@ -329,17 +369,18 @@ async function readProject(file: string): Promise<Project> {
     );
   });
   const text = (name: string) => new TextDecoder().decode(entries[name]);
+  // Outside of the try: a check that fails must not let the G-code pass.
+  const cleaned = [...new Set(layers)].map((name) => [name, withoutLayerCode(text(name))] as const);
+  const heights = cleaned.flatMap(([, layer]) => layer.heights);
+  // Twice in the archive: only the last one was read, so the copy gets that one alone.
+  const unreadable = cleaned.some(([, layer]) => layer.unreadable);
+  if (heights.length || unreadable || layers.length > 1)
+    project.layers = {
+      files: Object.fromEntries(cleaned.map(([name, layer]) => [name, layer.xml])),
+      heights: [...new Set(heights)],
+      unreadable,
+    };
   try {
-    const cleaned = [...new Set(layers)].map((name) => [name, withoutLayerCode(text(name))] as const);
-    const heights = cleaned.flatMap(([, layer]) => layer.heights);
-    // Twice in the archive: only the last one was read, so the copy gets that one alone.
-    const unreadable = cleaned.some(([, layer]) => layer.unreadable);
-    if (heights.length || unreadable || layers.length > 1)
-      project.layers = {
-        files: Object.fromEntries(cleaned.map(([name, layer]) => [name, layer.xml])),
-        heights: [...new Set(heights)],
-        unreadable,
-      };
     // The command line tells its own projects from other 3MF files by the same line.
     const version = APPLICATION.exec(text(MODEL));
     if (version) {
@@ -355,6 +396,7 @@ async function readProject(file: string): Promise<Project> {
     if (typeof settings.printer_model === "string") project.printer = settings.printer_model;
     project.bed = bedOf(settings);
     project.reach = reachOf(settings);
+    if (typeof settings.curr_bed_type === "string") project.bedType = settings.curr_bed_type;
     project.nozzles = NOZZLES in settings;
     project.script = ([] as unknown[]).concat(settings.post_process ?? []).some((s) => String(s).trim());
     if (project.plates.length) project.own = ownSettings(settings);
@@ -622,10 +664,11 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     type === "Default Plate" ||
     ((PLATES as readonly string[]).includes(type) && !unsupported.includes(type));
   const ownPlate = project.plateTypes[Math.max(0, plateNumber - 1)];
-  const plate =
-    job.plate ??
-    (ownPlate !== "Default Plate" && fits(ownPlate) ? ownPlate : undefined) ??
-    String(modelInfo.default_bed_type ?? "Textured PEI Plate");
+  const usual = job.plate ?? String(modelInfo.default_bed_type ?? "Textured PEI Plate");
+  /** The type a plate of the project is sliced for. */
+  const typeOf = (type: string | undefined) =>
+    job.plate ?? (type !== undefined && type !== "Default Plate" && fits(type) ? type : usual);
+  const plate = typeOf(ownPlate);
   if (!(PLATES as readonly string[]).includes(plate))
     throw new UserError(`Unknown plate "${plate}". Use one of: ${PLATES.join(", ")}.`);
   if (unsupported.includes(plate)) {
@@ -633,7 +676,18 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       `The ${String(machine.printer_model)} does not take the ${plate}. Use one of: ${PLATES.filter((name) => !unsupported.includes(name)).join(", ")}.`,
     );
   }
-  processConfig.curr_bed_type = plate;
+  const plateTypes = plateNumber ? [plate] : project.plates.map((_, i) => typeOf(project.plateTypes[i]));
+  const mixed = plateTypes.some((type) => type !== plate);
+  // For the plates without a type; one that a plate names wins over it.
+  processConfig.curr_bed_type = mixed ? usual : plate;
+  if (mixed)
+    notes.push(
+      `The plates are for different build plates: ${plateTypes.map((type, i) => `${i + 1}: ${type}`).join(", ")}. \`plate\` names one for all.`,
+    );
+  else if (!job.plate && own && plate === usual && project.bedType && project.bedType !== plate)
+    notes.push(
+      `The project was saved for the ${oneLine(project.bedType)}, but sliced for the ${plate}, the usual one of this printer. \`plate\` names another one.`,
+    );
 
   const filamentFlats = filaments.map((f) => lib.flatten(f.name));
   const colors = filamentColors(
@@ -714,6 +768,19 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     expected.push({ key, wanted: changed[key], filament: 0 });
   }
 
+  if (own) {
+    const single = objectSettings(lib, await readEntryText(job.file, MODEL_SETTINGS));
+    const wins = [...single].filter(([key, values]) =>
+      key in (job.settings ?? {})
+        ? [...values].some((value) => !sameSetting(value, settingText([job.settings![key]!].flat()[0]!)))
+        : job.process !== undefined,
+    );
+    if (wins.length)
+      notes.push(
+        `Objects of the project have settings of their own, which win over \`settings\` and \`process\`: ${wins.map(([key, values]) => `${key}=${[...values].map((value) => oneLine(value)).join(" or ")}`).join(", ")}. Change them in Bambu Studio's window.`,
+      );
+  }
+
   await mkdir(path.dirname(output), { recursive: true });
 
   const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-slice-"));
@@ -753,16 +820,29 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     // Without the list the command line takes the nozzles of the preset.
     const otherNozzles =
       project.nozzles && ([] as unknown[]).concat(machine.nozzle_diameter ?? []).length > 1;
-    if (project.script || otherNozzles || (otherBed && base)) {
+    // With more filaments than the project has, the command line refuses its flushing volumes and moves
+    // the values of one filament to the next. A copy that already has all of them is left alone.
+    const moreFilaments = own !== undefined && filaments.length > own.filaments.length;
+    if (project.script || otherNozzles || ((otherBed || moreFilaments) && base)) {
       const settings = JSON.parse(await readEntryText(job.file, PROJECT_SETTINGS));
-      const kept = otherBed && base ? flushing(settings, base) : undefined;
+      const kept = (otherBed || moreFilaments) && base ? flushing(settings, base) : undefined;
       updates[PROJECT_SETTINGS] = JSON.stringify({
         ...settings,
         ...(kept ? { ...base, ...kept.values, filament_colour: colors } : {}),
+        // On its own bed the prime tower stays where it was.
+        ...(kept && !otherBed
+          ? Object.fromEntries(TOWER.filter((key) => key in settings).map((key) => [key, settings[key]]))
+          : {}),
         post_process: [],
         ...(otherNozzles ? { [NOZZLES]: undefined } : {}),
       });
-      if (kept?.lost && filaments.length > 1)
+      if (otherBed && base && project.bed !== bedOf(machine))
+        updates[MODEL] = moveToPlates(
+          await readEntryText(job.file, MODEL),
+          await readEntryText(job.file, MODEL_SETTINGS),
+          bedOf(machine) ?? "",
+        );
+      if (kept?.lost && own && own.filaments.length > 1)
         notes.push(
           "The project's flushing volumes are for another number of filaments or nozzles, so Bambu Studio's own were used.",
         );
@@ -790,7 +870,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     // For projects from before 2.0 the command line puts old values over the ones it is given: normal
     // supports instead of trees, another prime tower. With a newer version in the file it does not.
     if (project.old && !/^0?1\./.test(deps.version ?? ""))
-      updates[MODEL] = (await readEntryText(job.file, MODEL)).replace(
+      updates[MODEL] = (updates[MODEL] ?? (await readEntryText(job.file, MODEL))).replace(
         APPLICATION,
         (_, start: string) => `${start}02.00.00.00`,
       );
@@ -798,6 +878,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       model = path.join(work, "project.3mf");
       await patchArchive(job.file, updates, model);
     }
+    if (arrange && project.plates.length > 1 && !plateNumber)
+      notes.push(
+        `The objects of all ${project.plates.length} plates were put on plates anew, so an object can be on another one than before. \`plate_number\` slices one plate alone.`,
+      );
     if (otherBed && !job.arrange)
       notes.push(
         project.bed !== (bedOf(machine) ?? project.bed)
@@ -870,7 +954,8 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
         // The line after this one names the setting.
         .filter(
           (line, i, all) =>
-            /error|fail|^No valid /i.test(line) || /^Param values in .*error/.test(all[i - 1] ?? ""),
+            /error|fail|^No valid |do not match/i.test(line) ||
+            /^Param values in .*error/.test(all[i - 1] ?? ""),
         )
         .slice(-3)
         .join(" | ");
@@ -910,6 +995,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
           `Bambu Studio put ${got} objects on the plate instead of ${wantedObjects * copies}: it miscounts objects that already are on the plate several times. Set the copies in Bambu Studio's window (open_in_bambu_studio).`,
         );
     }
+    // Objects too large for the bed are left out without a word, too.
+    const wantedInAll = (wantedObjects ?? project.plates.reduce((sum, n) => sum + n, 0)) * copies;
+    const slicedInAll = [...entryText(SLICE_INFO).matchAll(/<object [^>]*>/g)].length;
+    const missingObjects = project.plates.length && project.own ? wantedInAll - slicedInAll : 0;
     let used: Record<string, unknown>;
     try {
       used = JSON.parse(entryText(PROJECT_SETTINGS));
@@ -1005,10 +1094,14 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     );
     if (metres > 0) summary.filament_m = Math.round(metres * 100) / 100;
     const warnings = sliceWarnings(info);
+    if (missingObjects > 0)
+      warnings.unshift(
+        `Incomplete: only ${slicedInAll} of the project's ${wantedInAll} objects were sliced. The others do not fit on the bed of this printer.`,
+      );
     const hardness = job.nozzleType ? NOZZLE_HRC[job.nozzleType] : undefined;
     for (const [i, f] of filaments.entries()) {
       const needed = Number(first(filamentFlats[i]!.required_nozzle_HRC));
-      if (!hardness || !(needed > hardness)) continue;
+      if (!hardness || !(needed > hardness) || (own && !printing.has(i + 1))) continue;
       warnings.push(
         `${f.name} wears a ${job.nozzleType!.replaceAll("_", " ")} nozzle; it is made for a hardened one.`,
       );

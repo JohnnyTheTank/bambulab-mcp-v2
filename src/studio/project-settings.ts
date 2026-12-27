@@ -34,11 +34,38 @@ function sameValues(a: unknown, b: unknown): boolean {
   return x.length > 0 && y.length > 0 && all.every((value) => sameSetting(value, all[0]));
 }
 
-/** A value in the shape the preset or the slicer has it: the same number of values, or a single one. */
-function shaped(value: string[], like: unknown): unknown {
+/** The kinds of nozzle that a list has one value for each, e.g. "Direct Drive Standard" of extruder 1. */
+interface Nozzles {
+  kinds: string[];
+  extruders: string[];
+}
+
+/** Until 2.0 there was one value, for the only kind of nozzle there was. */
+const ONE_NOZZLE: Nozzles = { kinds: ["Direct Drive Standard"], extruders: ["1"] };
+
+/** For every value of the slicer, which value of the project is for that kind of nozzle; -1: none. */
+function sameNozzles(count: number, from: Nozzles, to: Nozzles): number[] {
+  const own = from.kinds.length === count ? from : count === 1 ? ONE_NOZZLE : undefined;
+  return to.kinds.map((kind, i) => {
+    const fits = (own?.kinds ?? []).flatMap((k, j) => (k === kind ? [j] : []));
+    return fits.find((j) => own!.extruders[j] === to.extruders[i]) ?? fits[0] ?? -1;
+  });
+}
+
+/**
+ * A value in the shape the preset or the slicer has it. Lists with a value per kind of nozzle are matched
+ * by that kind: a speed for a direct drive is not for a Bowden nozzle, which keeps the preset's value.
+ */
+function shaped(value: string[], like: unknown, from?: Nozzles, to?: Nozzles): unknown {
   if (!Array.isArray(like)) return value[0] ?? "";
   // The command line crashes on an empty list.
-  if (!like.length || value.length === like.length) return value;
+  if (!like.length) return value;
+  if (from && to && like.length === to.kinds.length && (like.length > 1 || value.length > 1)) {
+    const places = sameNozzles(value.length, from, to);
+    if (places.some((place) => place >= 0))
+      return places.map((place, i) => (place >= 0 ? value[place]! : String(like[i])));
+  }
+  if (value.length === like.length) return value;
   return like.map(() => value[0] ?? "");
 }
 
@@ -57,6 +84,15 @@ export function ofFilament(settings: Settings, key: string, filament: number): s
   const each = Math.floor(all.length / count);
   return all.slice(filament * each, (filament + 1) * each);
 }
+
+const processNozzles = (settings: Settings): Nozzles => ({
+  kinds: texts(settings.print_extruder_variant),
+  extruders: texts(settings.print_extruder_id),
+});
+const filamentNozzles = (settings: Settings, filament: number): Nozzles => ({
+  kinds: ofFilament(settings, "filament_extruder_variant", filament),
+  extruders: [],
+});
 
 /** What a project says about its presets. */
 export interface OwnSettings {
@@ -151,8 +187,10 @@ export function projectFilament(
   const known = names.find((name) => available.includes(name));
   if (known) return { name: known, related: true };
   for (const name of names) {
-    const same = available.find((n) => family(n) === family(name));
-    if (same) return { name: same, related: true };
+    const same = available.filter((n) => family(n) === family(name));
+    // A preset of the user can have the same name with other values.
+    const chosen = same.find((n) => !lib.isUser(n)) ?? same[0];
+    if (chosen) return { name: chosen, related: true };
   }
   const id = ofFilament(own.values, "filament_ids", filament)[0];
   const byId = id && available.find((n) => !lib.isUser(n) && lib.flatten(n).filament_id === id);
@@ -272,6 +310,7 @@ export function takeOver({
   const code = new Set<string>();
   const unknown = new Set<string>();
   const nozzle = new Set<string>();
+  const otherKind = new Set<string>();
   const printer = new Set(changed.printer);
   const otherNozzle = nozzleOf(own.values) > 0 && nozzleOf(own.values) !== nozzleOf(base);
   const show = (value: string[]) => oneLine(new Set(value).size > 1 ? value.join(", ") : (value[0] ?? ""));
@@ -281,6 +320,7 @@ export function takeOver({
     keys: string[],
     value: (key: string) => string[],
     preset: (key: string) => unknown,
+    result: (key: string) => unknown,
     same: (key: string) => void,
   ) =>
     [...new Set(keys)].filter((key) => {
@@ -301,7 +341,7 @@ export function takeOver({
         return false;
       }
       if (!value(key).length) return false;
-      if (sameValues(value(key), preset(key))) {
+      if (sameValues(result(key), preset(key))) {
         same(key);
         return false;
       }
@@ -320,6 +360,15 @@ export function takeOver({
         ? String(Number(((Number.parseFloat(value) / 100) * nozzleOf(own.values)).toFixed(3)))
         : value,
     );
+  /** The nozzles that print have the kind "… Standard"; for the others the preset's value does no harm. */
+  const foreign = (key: string, value: string[], from: Nozzles, to: Nozzles, like: unknown) => {
+    if (texts(like).length !== to.kinds.length || to.kinds.length < 2) return;
+    const places = sameNozzles(value.length, from, to);
+    if (places.some((place) => place >= 0) && places.some((p, i) => p < 0 && /Standard$/.test(to.kinds[i]!)))
+      otherKind.add(key);
+  };
+  const [ownNozzles, itsNozzles] = [processNozzles(own.values), processNozzles(base)];
+  const processResult = (key: string) => shaped(processValue(key), base[key], ownNozzles, itsNozzles);
   const processKeys = pick(
     [
       ...changed.process,
@@ -328,25 +377,29 @@ export function takeOver({
     ],
     processValue,
     (key) => base[key],
-    (key) => process.keep && same.push({ key, value: processValue(key)[0]!, filament: 0 }),
+    processResult,
+    (key) => process.keep && same.push({ key, value: texts(processResult(key))[0]!, filament: 0 }),
   );
   if (!process.keep && processKeys.length)
     notes.push(
       `The project's own process settings were left out, because \`process\` was given: ${processKeys.map((key) => `${key}=${show(processValue(key))}`).join(", ")}. Without \`process\` they are used; \`settings\` adds single ones.`,
     );
   const result: TakeOver = {
-    process: Object.fromEntries(
-      process.keep ? processKeys.map((key) => [key, shaped(processValue(key), base[key])]) : [],
-    ),
+    process: Object.fromEntries(process.keep ? processKeys.map((key) => [key, processResult(key)]) : []),
     filaments: [],
     defaults: { machine: {}, process: {}, filaments: [] },
     same,
     notes,
   };
 
+  if (process.keep)
+    for (const key of processKeys) foreign(key, processValue(key), ownNozzles, itsNozzles, base[key]);
+
   for (const [i, filament] of filaments.entries()) {
+    const [from, to] = [filamentNozzles(own.values, i), filamentNozzles(base, i)];
     const value = (key: string) => ofFilament(own.values, key, i);
     const preset = (key: string) => ofFilament(base, key, i);
+    const shape = (key: string) => shaped(value(key), preset(key), from, to);
     const keys = pick(
       [
         ...(changed.filaments[i] ?? []),
@@ -354,15 +407,15 @@ export function takeOver({
       ],
       value,
       preset,
-      (key) => filament.keep && same.push({ key, value: value(key)[0]!, filament: i }),
+      shape,
+      (key) => filament.keep && same.push({ key, value: texts(shape(key))[0]!, filament: i }),
     );
     if (!filament.keep && keys.length)
       notes.push(
         `The project's settings for its filament ${i + 1} (${oneLine(own.filaments[i] ?? "")}) were left out, because ${filament.name} is used instead: ${keys.map((key) => `${key}=${show(value(key))}`).join(", ")}.`,
       );
-    result.filaments.push(
-      Object.fromEntries(filament.keep ? keys.map((key) => [key, shaped(value(key), preset(key))]) : []),
-    );
+    result.filaments.push(Object.fromEntries(filament.keep ? keys.map((key) => [key, shape(key)]) : []));
+    if (filament.keep) for (const key of keys) foreign(key, value(key), from, to, preset(key));
     result.defaults.filaments.push({});
   }
 
@@ -396,6 +449,10 @@ export function takeOver({
     notes.push(
       `The project was made for a ${nozzleOf(own.values)} mm nozzle, so these of its settings were left out: ${list(nozzle)}.`,
     );
+  if (otherKind.size)
+    notes.push(
+      `The project has no values for one kind of nozzle of this printer (e.g. a Bowden one), which keeps those of the preset: ${list(otherKind)}.`,
+    );
   if (code.size)
     notes.push(
       `The project brings G-code or scripts of its own, which are never taken over from a file: ${list(code)}.`,
@@ -405,6 +462,15 @@ export function takeOver({
   if (printer.size)
     notes.push(`The project changes settings of the printer; its standard ones were used: ${list(printer)}.`);
   return result;
+}
+
+/** The settings single objects and parts of a project have for themselves; they win over all others. */
+export function objectSettings(lib: PresetLibrary, modelSettings: string): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>();
+  const objects = modelSettings.replace(/<plate>[\s\S]*?<\/plate>/g, "");
+  for (const [, key, value] of objects.matchAll(/<metadata key="([^"]*)" value="([^"]*)"/g))
+    if (lib.kindOf(key!) === "process") found.set(key!, (found.get(key!) ?? new Set()).add(value!));
+  return found;
 }
 
 /** How much is flushed at a change of filament. Belongs to the project, and no preset names it. */
@@ -420,9 +486,9 @@ export function flushing(own: Settings, base: Settings): { values: Settings; los
   const values: Settings = {};
   let lost = false;
   for (const key of FLUSHING.filter((k) => k in own && k in base)) {
-    const [mine, standard] = [texts(own[key]), texts(base[key])];
-    if (mine.length === standard.length) values[key] = shaped(mine, base[key]);
-    else if (!sameValues(mine, standard)) lost = true;
+    const [mine, usual] = [texts(own[key]), texts(base[key])];
+    if (mine.length === usual.length) values[key] = shaped(mine, base[key]);
+    else if (!sameValues(mine, usual)) lost = true;
   }
   return { values, lost };
 }
@@ -434,6 +500,8 @@ const LAYER_FILE = new RegExp(
   `^\\ufeff?(?:\\s|<\\?xml version="1\\.0"(?: encoding="utf-8")?\\s*\\?>|</?(?:custom_gcodes_per_layer|plate)>|<custom_gcodes_per_layer/>|<(?:plate_info|mode|layer)(?:${ATTRIBUTE})*\\s*/>)*$`,
   "i",
 );
+/** Bambu Studio writes about 100 characters for a layer. More than this only costs time and memory. */
+const MAX_LAYER_FILE = 2_000_000;
 const LAYER_ATTRIBUTES = new Set(["top_z", "type", "extruder", "color", "extra", "gcode"]);
 
 /**
@@ -444,7 +512,7 @@ const LAYER_ATTRIBUTES = new Set(["top_z", "type", "extruder", "color", "extra",
  * (`unreadable`): its parser could find an entry this one does not see.
  */
 export function withoutLayerCode(xml: string): { xml: string; heights: string[]; unreadable?: true } {
-  if (!LAYER_FILE.test(xml))
+  if (xml.length > MAX_LAYER_FILE || !LAYER_FILE.test(xml))
     return {
       xml: '<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer/>\n',
       heights: [],
