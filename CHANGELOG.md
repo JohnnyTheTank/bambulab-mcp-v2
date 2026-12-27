@@ -10,6 +10,7 @@
 - **Fixed:** settings no preset names (`brim_type`, `thick_bridges`, `seam_gap`, …) came from the project without a word, even when the project did not list them as changed. The same went for some of the printer's (`farthest_point_timelapse`, `use_relative_e_distances`).
 - **Fixed:** projects from before Bambu Studio 2.0 got normal supports instead of tree supports, whatever was asked for: the command line puts old values over the given ones.
 - **Fixed:** a project with several filaments made for a larger bed could not be sliced for a smaller one, because its prime tower stayed outside.
+- **Fixed:** a project for a printer with one nozzle (A1, A1 mini, P1S, …) could not be sliced for one with two (H2D, H2C, X2D): "No valid nozzle found". Bambu Studio's reason is now part of the error, too. ([#4](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/4))
 - **Fixed:** a project for the X2D lost its layout on the X2D.
 - **Fixed:** projects with a post-processing script could not be sliced. The script is left out and never runs.
 
