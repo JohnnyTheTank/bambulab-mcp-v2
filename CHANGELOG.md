@@ -1,6 +1,6 @@
 # Changelog — bambulab-mcp-v2
 
-## Unreleased
+## 1.4.1 — 2026-12-27
 
 - **Security:** a project with a very long list of what is inserted at layers got past the check for G-code of its own. Such a list is now left out. ([#6](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/6))
 - **Fixed:** a project made for another bed size lost objects without a word, or a plate was called empty: the objects are now put on the same plate of the new bed before they are arranged.
