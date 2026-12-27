@@ -491,6 +491,32 @@ describe("slice_model", () => {
     expect(r.text.length).toBeLessThan(3000);
   });
 
+  it("keeps the build plate of each plate, and warns only about filaments that print", async () => {
+    c = await connect(t);
+    const file = path.join(t.dir, "mixed.3mf");
+    await writeFile(
+      file,
+      projectFile([{ objects: 1, bed: "Cool Plate" }, { objects: 1 }], {
+        ...OWN,
+        filament_settings_id: ["Bambu PLA Basic @BBL A1", "Generic PETG-CF @BBL A1"],
+        filament_type: ["PLA", "PETG-CF"],
+        filament_ids: ["GFA00", "GFG98"],
+      }),
+    );
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.isError, r.text).toBe(false);
+    // The slicer uses it for the plate without a type; the other one brings its own.
+    expect((await settingsOf(r.data!.output as string)).curr_bed_type).toBe("Textured PEI Plate");
+    expect(r.text).toMatch(/different build plates: 1: Cool Plate, 2: Textured PEI Plate/);
+    // The fake makes one object for two plates.
+    expect(r.text).toMatch(/Incomplete: only 1 of the project's 2 objects/);
+    expect(r.text).not.toMatch(/wears a/);
+    const both = await connect(t, { runner: fakeStudioRunner({ prints: [1, 2] }) });
+    const printed = await both.call("slice_model", { printer: "a1", file, overwrite: true });
+    await both.close();
+    expect(printed.text).toMatch(/Generic PETG-CF @BBL A1 wears a stainless steel nozzle/);
+  });
+
   it("does not slice a 3MF it cannot check", async () => {
     c = await connect(t);
     const file = path.join(t.dir, "torn.3mf");

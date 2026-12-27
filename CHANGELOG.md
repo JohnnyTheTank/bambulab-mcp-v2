@@ -1,5 +1,17 @@
 # Changelog — bambulab-mcp-v2
 
+## 1.4.1 — 2026-12-27
+
+- **Security:** a project with a very long list of what is inserted at layers got past the check for G-code of its own. Such a list is now left out. ([#6](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/6))
+- **Fixed:** a project made for another bed size lost objects without a word, or a plate was called empty: the objects are now put on the same plate of the new bed before they are arranged.
+- The result warns when Bambu Studio leaves out objects of a project, because they are too large for the bed.
+- **Fixed:** more filaments than the project has (`filaments`) could not be sliced on the same bed.
+- **Fixed:** for a printer with several kinds of nozzle (X2D, H2D Pro, …) a project's speeds and temperatures are matched by the kind of nozzle. Before, a value for a direct drive also went to the Bowden nozzle.
+- **Fixed:** in a project with different build plates, a plate without a type was sliced for the type of the first plate.
+- The result says when objects of a project have settings of their own that win over `settings` and `process`, when the project was saved for another build plate than it is sliced for, and when the objects of several plates are put on plates anew.
+- The warning about nozzle wear no longer names filaments of a project that nothing is printed with.
+- A preset of Bambu Studio is preferred over one of the user with a similar name when a project's filament is replaced by the one for your printer.
+
 ## 1.4.0 — 2026-12-27
 
 - **Changed:** `slice_model` slices a project saved in Bambu Studio with the project's own filaments, process and changed settings (walls, supports, support material, prime tower, …) and lists them in the result. Before, it took the loaded filament and the standard process and dropped the changes. `process`, `filaments` and `settings` still win; `process`, by name or by layer height, gives the preset without the project's changes. Presets for another printer are replaced by the ones for yours.

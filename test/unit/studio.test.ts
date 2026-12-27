@@ -19,7 +19,13 @@ import {
 import { decodeXml, exitReason, sliceWarnings } from "../../src/studio/messages.js";
 import { listPresets, PresetLibrary } from "../../src/studio/presets.js";
 import { ofFilament, oneLine, sameSetting, withoutLayerCode } from "../../src/studio/project-settings.js";
-import { plateObjects, printDuration, replacePlateType, withPlateType } from "../../src/studio/slicer.js";
+import {
+  moveToPlates,
+  plateObjects,
+  printDuration,
+  replacePlateType,
+  withPlateType,
+} from "../../src/studio/slicer.js";
 import { PNG, projectFile, writePresets } from "../fakes.js";
 
 let dir: string;
@@ -211,6 +217,10 @@ describe("slicer helpers", () => {
       });
     const many = file(...Array.from({ length: 20_000 }, () => layer('type="4" extra="M112"')));
     expect(withoutLayerCode(many).xml).not.toContain("<layer");
+    // Too long for the check: nothing of it stays.
+    const long = file(layer('type="4" extra="M112"'), "\n".repeat(10_000_000));
+    expect(withoutLayerCode(long)).toMatchObject({ heights: [], unreadable: true });
+    expect(withoutLayerCode(long).xml).not.toContain("M112");
   });
   it("explains exit codes and durations", () => {
     expect(exitReason(-50)).toMatch(/does not fit/);
@@ -244,6 +254,26 @@ describe("slicer helpers", () => {
     expect(out).toContain('<metadata key="bed_type" value="High Temp Plate"/>');
     expect(withPlateType(out, "Cool Plate")).toBe(out);
     expect(() => withPlateType("<config/>", "Cool Plate")).toThrow(/no plate/);
+  });
+  it("puts the objects of a project on the plates of another bed", () => {
+    const instance = (object: number, n: number) =>
+      `<model_instance><metadata key="object_id" value="${object}"/><metadata key="instance_id" value="${n}"/></model_instance>`;
+    const plates = [[instance(2, 0)], [instance(2, 1), instance(5, 0)], [instance(7, 0)]]
+      .map((instances) => `<plate>${instances.join("")}</plate>`)
+      .join("");
+    const item = (id: number, x: number, y: number) =>
+      `<item objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${x} ${y} 3" printable="1"/>`;
+    const model = [item(2, 50, 60), item(2, 400, 10), item(5, 330, 250), item(7, 20, -100), item(9, -80, 0)];
+    const moved = moveToPlates(model.join("\n"), plates, "0x0,180x0,180x180,0x180");
+    // Two plates in a row, 1.2 beds apart; what lies beside the plates stays off them.
+    expect(moved.split("\n")).toEqual([
+      item(2, 90, 90),
+      item(2, 306, 90),
+      item(5, 306, 90),
+      item(7, 90, -126),
+      item(9, -1800, 0),
+    ]);
+    expect(moveToPlates(model.join("\n"), plates, "")).toBe(model.join("\n"));
   });
   it("counts what a project prints per plate and replaces its plate types", async () => {
     const file = path.join(dir, "project.3mf");

@@ -451,6 +451,86 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
     expect(crowded.text).toMatch(/Only 1 of 2 copies fit/);
   });
 
+  it("keeps every object on its plate for another bed, and says when one is too large", async () => {
+    const file = await project("two-beds", await sliced({ file: cube, copies: 2 }));
+    // One object at the far end of the first plate, one on a second plate; the A1's beds are 307.2 mm apart.
+    const model = await readEntryText(file, MODEL);
+    const config = await readEntryText(file, "Metadata/model_settings.config");
+    const at = (...spots: string[]) => {
+      let n = 0;
+      return model.replace(ITEM, (_, start, _x, _y, z) => `${start}${spots[n++]} ${z}"`);
+    };
+    await patchArchive(file, { [MODEL]: at("50 100", "230 200") });
+    const one = await c.call("slice_model", { printer: "a1mini", file, plate_number: 1 });
+    expect(one.isError, one.text).toBe(false);
+    expect(await objects(one.data!.output as string)).toEqual([2]);
+    const instances = config.match(/<model_instance>[\s\S]*?<\/model_instance>/g)!;
+    expect(instances).toHaveLength(2);
+    const plate = /<plate>[\s\S]*?<\/plate>/.exec(config)![0];
+    const second = plate.replace(instances[0]!, "").replace(/(key="plater_id" value=)"1"/, '$1"2"');
+    const two = await project("two-of-them", file);
+    await patchArchive(two, {
+      [MODEL]: at("50 100", "360 100"),
+      "Metadata/model_settings.config": config.replace(
+        plate,
+        `${plate.replace(instances[1]!, "")}\n${second}`,
+      ),
+    });
+    const other = await c.call("slice_model", { printer: "a1mini", file: two, plate_number: 2 });
+    expect(other.isError, other.text).toBe(false);
+    expect(await objects(other.data!.output as string)).toEqual([1]);
+
+    const bar = path.join(t.dir, "bar.stl");
+    await writeFile(bar, stl([0, 0, 0, 200, 90, 2]));
+    const large = await project("large", await sliced({ file: cube, more_files: [{ file: bar }] }));
+    const r = await c.call("slice_model", { printer: "a1mini", file: large });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(/Incomplete: only 1 of the project's 2 objects/);
+  });
+
+  it("gives every filament its own values when there are more than in the project", async () => {
+    const file = await project(
+      "hot",
+      await sliced({
+        file: cube,
+        filaments: ["Bambu PLA Basic", "Bambu PETG HF"],
+        settings: { nozzle_temperature: [215, 250] },
+      }),
+    );
+    const three = await c.call("slice_model", {
+      printer: "a1",
+      file,
+      filaments: ["Bambu PLA Basic", "Bambu PETG HF", "Bambu PLA Basic"],
+    });
+    expect(three.isError, three.text).toBe(false);
+    const used = JSON.parse(await readEntryText(three.data!.output as string, SETTINGS));
+    expect(used.nozzle_temperature).toEqual(["215", "250", "220"]);
+    expect(used.filament_type).toEqual(["PLA", "PETG", "PLA"]);
+    expect(used.filament_flow_ratio[1]).not.toBe(used.filament_flow_ratio[0]);
+    expect(used.filament_flow_ratio[2]).toBe(used.filament_flow_ratio[0]);
+  });
+
+  it("tells what a project says about the build plate and single objects", async () => {
+    const file = await project("cool", await sliced({ file: cube }));
+    const name = "Metadata/model_settings.config";
+    const config = (await readEntryText(file, name)).replace(/\s*<metadata key="bed_type"[^>]*>/g, "");
+    await patchArchive(file, {
+      [SETTINGS]: JSON.stringify({
+        ...JSON.parse(await readEntryText(file, SETTINGS)),
+        curr_bed_type: "Cool Plate",
+      }),
+      [name]: config.replace(/<object [^>]*>/, '$&\n<metadata key="sparse_infill_density" value="0%"/>'),
+    });
+    const r = await c.call("slice_model", {
+      printer: "a1",
+      file,
+      settings: { sparse_infill_density: "80%" },
+    });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(/saved for the Cool Plate, but sliced for the Textured PEI Plate/);
+    expect(r.text).toMatch(/win over .*: sparse_infill_density=0%/);
+  });
+
   it("heats the bed for the plate that is asked for, not the one the project names", async () => {
     const file = await project("other-plate", await sliced({ file: cube, plate: "Textured PEI Plate" }));
     const out = await sliced({ file, plate: "Supertack Plate", filament: "Bambu PLA Basic" });
