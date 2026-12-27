@@ -42,6 +42,16 @@ function supplyNotes(plates: PlateInfo[], report: RawReport): string[] {
   );
 }
 
+/** Materials the plates print with that no spool in the printer has, without the first `given` filaments. */
+function missingMaterials(plates: PlateInfo[], given: number, spools: LoadedSpool[]): string[] {
+  if (!spools.length) return [];
+  const used = plates.flatMap((p) => p.filaments).filter((f) => f.id > given && f.type);
+  const missing = used.filter(
+    (f) => !spools.some((s) => s.type === f.type || (s.filamentId && s.filamentId === f.tray_info_idx)),
+  );
+  return [...new Set(missing.map((f) => f.type!))];
+}
+
 const settingValue = z.union([z.string().max(500), z.number(), z.boolean()]);
 
 export function registerStudioTools(env: ToolEnv, known: string[]) {
@@ -94,7 +104,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     "slice_model",
     {
       title: "Slice a model",
-      description: `Bambu Studio: slices a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio's command line and writes a .gcode.3mf (by default next to the model). It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and the standard process of that nozzle; \`settings\` changes single process or filament settings, each checked against the result. Several filaments: \`filaments\` lists them; a 3MF keeps its own assignment of objects and colours to filament 1, 2, …, \`more_files\` adds STL, STEP or OBJ models with their own filament to the plate, and \`assemble\` joins them into one multi-colour object. \`copies\`, \`scale\` and \`rotate\` multiply, resize and turn the model. A project saved by Bambu Studio keeps its plates and layout, and \`plate_number\` slices one of them; other models are arranged on the plate. An existing file is not replaced: the default name gets a number. The file keeps its settings when opened in Bambu Studio's window. Returns the presets used, print time and filament. Nothing is sent to the printer. list_presets shows what \`process\` and \`filament\` accept.`,
+      description: `Bambu Studio: slices a model (STL, 3MF, STEP or OBJ) for one printer with Bambu Studio's command line and writes a .gcode.3mf (by default next to the model). It slices for the nozzle the printer reports and, unless told otherwise, for its loaded filament, its plate and the standard process of that nozzle; \`settings\` changes single process or filament settings, each checked against the result. A project saved by Bambu Studio keeps its plates and layout and brings its own filaments, process and changed settings (walls, supports, prime tower, …), which the result lists; \`process\` and \`filaments\` replace them, \`settings\` changes single ones, and presets made for another printer are replaced by the ones for this printer. Several filaments: \`filaments\` lists them; a 3MF keeps its own assignment of objects and colours to filament 1, 2, …, \`more_files\` adds STL, STEP or OBJ models with their own filament to the plate, and \`assemble\` joins them into one multi-colour object. \`copies\`, \`scale\` and \`rotate\` multiply, resize and turn the model. \`plate_number\` slices one plate of a project; other models are arranged on the plate. An existing file is not replaced: the default name gets a number. The file keeps its settings when opened in Bambu Studio's window. Returns the presets used, print time and filament. Nothing is sent to the printer. list_presets shows what \`process\` and \`filament\` accept.`,
       inputSchema: z.object({
         printer: printerArg(known).describe("Which printer to slice for."),
         file: localPath(`model (${MODEL_EXTENSIONS.join(", ")})`),
@@ -103,14 +113,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .max(200)
           .optional()
           .describe(
-            'Process preset by name, or a layer height in mm such as "0.16". Default: the standard preset of the nozzle.',
+            'Process preset by name, or a layer height in mm such as "0.16". Default: the process of a project saved by Bambu Studio with its changed settings, else the standard preset of the nozzle. When given, by name or by layer height, the project\'s own process settings are left out; {"layer_height": 0.2} in `settings` changes only the height.',
           ),
         filament: z
           .string()
           .max(200)
           .optional()
           .describe(
-            'Filament preset, product or material, e.g. "Bambu PETG HF" or "PETG". Default: the filament loaded in the printer.',
+            'Filament preset, product or material, e.g. "Bambu PETG HF" or "PETG". Default: the filaments of a project saved by Bambu Studio, else the filament loaded in the printer. In a project it replaces filament 1 together with the settings the project has for it; the same filament keeps them.',
           ),
         filaments: z
           .array(z.string().min(1).max(200))
@@ -118,7 +128,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .max(MAX_FILAMENTS)
           .optional()
           .describe(
-            'Several filaments instead of `filament`: filament 1, 2, … of the print, e.g. ["Bambu PETG HF", "Support for PLA/PETG"]. For supports in another material set support_filament or support_interface_filament to the number in `settings`.',
+            'Several filaments instead of `filament`: filament 1, 2, … of the print, e.g. ["Bambu PETG HF", "Support for PLA/PETG"]. In a project they replace its filaments with these numbers; one that stays the same keeps the settings the project has for it. For supports in another material set support_filament or support_interface_filament to the number in `settings`.',
           ),
         file_filament: z
           .number()
@@ -251,7 +261,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           output: args.output,
           overwrite: args.overwrite,
         },
-        { bin: location.bin, presets, timeoutMs: config.sliceTimeoutMs, run: env.runStudio, signal },
+        {
+          bin: location.bin,
+          version: location.version,
+          presets,
+          timeoutMs: config.sliceTimeoutMs,
+          run: env.runStudio,
+          signal,
+        },
       );
       const summary = await withHeartbeat(ctx, `Slicing ${path.basename(args.file)}`, work);
       const notes = [...machine.notes, ...(summary.notes ?? [])];
@@ -268,6 +285,15 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
       if (plates.length > 1 && (args.copies ?? 1) > 1)
         notes.push(`The copies need ${plates.length} plates, each of them a print of its own.`);
       if (machine.live) notes.push(...supplyNotes(plates, machine.live));
+      const missing = missingMaterials(
+        plates,
+        args.filaments?.length ?? (args.filament ? 1 : 0),
+        machine.spools,
+      );
+      if (missing.length && summary.from_project)
+        notes.push(
+          `The project's filaments were used, but no ${missing.join(" and no ")} is loaded in ${args.printer} (loaded: ${[...new Set(machine.spools.map((s) => s.type))].join(", ")}). \`filaments\` slices for other ones.`,
+        );
       const several = plates.length > 1 || plates.some((p) => p.filaments.length > 1);
       if (several) {
         for (const p of plates)
@@ -286,12 +312,26 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         ].filter(Boolean);
         if (facts.length) lines.push(`${facts.join(", ")}.`);
       }
-      const unused = (summary.filaments ?? [])
+      // Filaments a project brings along without using them are no mistake.
+      const printing = [...new Set(plates.flatMap((p) => p.filaments).map((f) => f.id))].sort(
+        (a, b) => a - b,
+      );
+      const unused = (args.filaments ?? (args.filament ? [args.filament] : []))
         .map((_, i) => i + 1)
-        .filter((id) => !plates.some((p) => p.filaments.some((f) => f.id === id)));
-      if (unused.length)
+        .filter((id) => !printing.includes(id));
+      if (unused.length && printing.length)
         notes.push(
-          `Filament ${unused.join(", ")} is not used by the model. \`file_filament\`, \`more_files\` or settings such as support_interface_filament assign it.`,
+          `Filament ${unused.join(", ")} is not used by the model, which prints with filament ${printing.join(", ")}. ${
+            summary.from_project
+              ? "`filaments` replaces the project's filaments by their number."
+              : "`file_filament`, `more_files` or settings such as support_interface_filament assign it."
+          }`,
+        );
+      if (summary.project_settings)
+        lines.push(
+          `From the project: ${Object.entries(summary.project_settings)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(", ")}.`,
         );
       if (summary.changed_settings)
         lines.push(

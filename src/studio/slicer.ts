@@ -4,7 +4,9 @@
  * Bambu Studio's bundled presets inherit from each other, and its command line does not resolve
  * that: a preset passed as it is gives a partial config. So the machine, process and filament
  * presets are merged with their parents (src/studio/presets.ts) and written to temporary files for
- * the command line. The result is completed afterwards so Bambu Studio's window keeps its settings.
+ * the command line. A project saved by Bambu Studio brings its own filaments and changed settings
+ * (src/studio/project-settings.ts). The result is completed afterwards so Bambu Studio's window keeps
+ * its settings.
  */
 import { execFile } from "node:child_process";
 import { constants, existsSync } from "node:fs";
@@ -17,6 +19,22 @@ import { PLATES, type Plate } from "../printers.js";
 import { patchArchive, readArchive, readEntryText } from "./archive.js";
 import { decodeXml, exitReason, sliceWarnings } from "./messages.js";
 import { METADATA_KEYS, type PresetLibrary } from "./presets.js";
+import {
+  compareWithPresets,
+  flushing,
+  type OwnSettings,
+  ofFilament,
+  oneLine,
+  ownSettings,
+  projectFilament,
+  projectProcess,
+  referencePresets,
+  type Settings,
+  sameSetting,
+  type TakeOver,
+  takeOver,
+  withoutLayerCode,
+} from "./project-settings.js";
 
 export const MODEL_EXTENSIONS = [".stl", ".3mf", ".step", ".stp", ".obj"];
 
@@ -74,14 +92,6 @@ const settingText = (value: SettingValue) =>
 const settingValue = (value: SettingValue, current: unknown) =>
   Array.isArray(current) ? current.map(() => settingText(value)) : settingText(value);
 
-/** "25%" and "25 %" are the same, and so are 3 and "3". */
-export function sameSetting(used: unknown, wanted: unknown): boolean {
-  const [a, b] = [String(used).trim(), String(wanted).trim()];
-  if (a === b) return true;
-  const [x, y] = [Number(a.replace(/\s*%$/, "")), Number(b.replace(/\s*%$/, ""))];
-  return a.endsWith("%") === b.endsWith("%") && Number.isFinite(x) && x === y;
-}
-
 const first = (value: unknown) => ([] as unknown[]).concat(value ?? [])[0];
 
 export const xmlAttribute = (xml: string, key: string) => {
@@ -131,9 +141,12 @@ export interface SliceJob {
   nozzleType?: string;
   /** The model to slice: absolute path. */
   file: string;
-  /** Process preset or layer height. */
+  /** Process preset or layer height. Default: the project's process with its changes, else the standard one. */
   process?: string;
-  /** Filament presets, families or materials: filament 1, 2, … of the print. Default: the loaded one. */
+  /**
+   * Filament presets, families or materials: filament 1, 2, … of the print. Default: those of the
+   * project, also for the numbers after the last one given; without a project the loaded one.
+   */
   filaments?: string[];
   /** Which of `filaments` prints `file`; only for models without their own assignment. Default 1. */
   fileFilament?: number;
@@ -174,6 +187,10 @@ export interface SliceSummary {
   /** All filament presets, when the print was given more than one. */
   filaments?: string[];
   plate: string;
+  /** The process, or at least one filament, is the project's. */
+  from_project?: true;
+  /** Settings taken over from the project, as far as they differ from the presets. */
+  project_settings?: Record<string, string>;
   changed_settings?: Record<string, string>;
   print_time?: string;
   print_seconds?: number;
@@ -185,6 +202,8 @@ export interface SliceSummary {
 
 export interface SliceDeps {
   bin: string;
+  /** Of Bambu Studio, e.g. "02.09.02.65"; undefined when it is not known. */
+  version?: string;
   presets: PresetLibrary;
   timeoutMs: number;
   run?: StudioRunner;
@@ -251,11 +270,24 @@ interface Project {
   /** The printer the project was made for, and its bed as the presets write it. */
   printer?: string;
   bed?: string;
+  /** Its presets and changed settings; only for projects saved by Bambu Studio. */
+  own?: OwnSettings;
+  /** Saved by a Bambu Studio before 2.0. */
+  old?: boolean;
+  /** It names a script to run after slicing. */
+  script?: boolean;
+  /** Its insertions at a layer without G-code of its own, by the name in the archive; only when it has some. */
+  layers?: { files: Record<string, string>; heights: string[]; unreadable: boolean };
 }
 
 const MODEL = "3D/3dmodel.model";
+/** Bambu Studio finds this one in any spelling. */
+const LAYERS = /^[\\/]?metadata[\\/]custom_gcode_per_layer\.xml$/i;
+/** The line in a model by which the command line tells Bambu Studio's own projects and their age. */
+const APPLICATION = /(<metadata name="Application">BambuStudio-)(\d+)[\d.]*/;
 const bedOf = (settings: Record<string, unknown>) =>
-  settings.printable_area === undefined ? undefined : String(settings.printable_area);
+  // The X2D's preset has a stray space in it.
+  settings.printable_area === undefined ? undefined : String(settings.printable_area).replace(/\s+/g, "");
 
 /** Objects per plate, without the ones that are set to "not printable". */
 export function plateObjects(modelSettings: string, model: string): number[] {
@@ -277,11 +309,32 @@ export function plateObjects(modelSettings: string, model: string): number[] {
 async function readProject(file: string): Promise<Project> {
   const project: Project = { colors: [], plates: [], plateTypes: [] };
   if (!/\.3mf$/i.test(file)) return project;
+  const layers: string[] = [];
+  // Bambu Studio may open an archive this server cannot, and would print the G-code in it.
+  const entries = await readArchive(file, (n) => {
+    if (LAYERS.test(n)) layers.push(n);
+    return [PROJECT_SETTINGS, MODEL_SETTINGS, MODEL].includes(n) || LAYERS.test(n);
+  }).catch(() => {
+    throw new UserError(
+      `${path.basename(file)} is damaged or no 3MF file, so its settings and G-code could not be checked. Open it in Bambu Studio and save it again.`,
+    );
+  });
+  const text = (name: string) => new TextDecoder().decode(entries[name]);
   try {
-    const entries = await readArchive(file, (n) => [PROJECT_SETTINGS, MODEL_SETTINGS, MODEL].includes(n));
-    const text = (name: string) => new TextDecoder().decode(entries[name]);
+    const cleaned = [...new Set(layers)].map((name) => [name, withoutLayerCode(text(name))] as const);
+    const heights = cleaned.flatMap(([, layer]) => layer.heights);
+    // Twice in the archive: only the last one was read, so the copy gets that one alone.
+    const unreadable = cleaned.some(([, layer]) => layer.unreadable);
+    if (heights.length || unreadable || layers.length > 1)
+      project.layers = {
+        files: Object.fromEntries(cleaned.map(([name, layer]) => [name, layer.xml])),
+        heights: [...new Set(heights)],
+        unreadable,
+      };
     // The command line tells its own projects from other 3MF files by the same line.
-    if (/<metadata name="Application">BambuStudio-/.test(text(MODEL))) {
+    const version = APPLICATION.exec(text(MODEL));
+    if (version) {
+      project.old = Number(version[2]) < 2;
       project.plates = plateObjects(text(MODEL_SETTINGS), text(MODEL));
       if (!project.plates.length) project.plates = [0];
       project.plateTypes = [...text(MODEL_SETTINGS).matchAll(/<plate>[\s\S]*?<\/plate>/g)].map(([block]) =>
@@ -292,8 +345,10 @@ async function readProject(file: string): Promise<Project> {
     project.colors = ([] as unknown[]).concat(settings.filament_colour ?? []).map(String);
     if (typeof settings.printer_model === "string") project.printer = settings.printer_model;
     project.bed = bedOf(settings);
+    project.script = ([] as unknown[]).concat(settings.post_process ?? []).some((s) => String(s).trim());
+    if (project.plates.length) project.own = ownSettings(settings);
   } catch {
-    // No project settings, or not a ZIP file: slicing reports the latter.
+    // No project settings.
   }
   return project;
 }
@@ -313,6 +368,79 @@ function copyArguments(
   if (/\.3mf$/i.test(files[0]!))
     return { options: [], files: Array.from({ length: copies }, () => files[0]!) };
   return { options: ["--clone-objects", files.map(() => copies).join(",")], files };
+}
+
+interface PresetConfigs {
+  machine: Settings;
+  process: Settings;
+  filaments: Settings[];
+}
+
+/** Presets merged with their parents, as the command line takes them. */
+function presetConfigs(
+  lib: PresetLibrary,
+  names: { machine: string; process: string; filaments: string[] },
+): PresetConfigs {
+  const flat = lib.flatten(names.machine);
+  const machine = lib.forCommandLine(flat, names.machine);
+  machine.printer_settings_id = names.machine;
+  // Bambu Studio's window copies this from the default; the command line needs it spelled out.
+  machine.nozzle_volume_type ??= flat.default_nozzle_volume_type ?? ["Standard"];
+  // No preset names these two, so the command line would take them from a project.
+  machine.use_relative_e_distances ??= "1";
+  machine.use_firmware_retraction ??= "0";
+  const process = lib.forCommandLine(lib.flatten(names.process), names.process);
+  process.print_settings_id = names.process;
+  return {
+    machine,
+    process,
+    filaments: names.filaments.map((name) => ({
+      ...lib.forCommandLine(lib.flatten(name), name),
+      filament_settings_id: [name],
+    })),
+  };
+}
+
+/** Writes the presets into `folder` and returns the arguments that load them. */
+async function loadArguments(folder: string, configs: PresetConfigs): Promise<string[]> {
+  const write = async (name: string, config: unknown) => {
+    const file = path.join(folder, name);
+    await writeFile(file, JSON.stringify(config, null, 2));
+    return file;
+  };
+  const filaments: string[] = [];
+  for (const [i, config] of configs.filaments.entries())
+    filaments.push(await write(`filament_${i + 1}.json`, config));
+  return [
+    "--datadir",
+    path.join(folder, "data"),
+    "--load-settings",
+    `${await write("machine.json", configs.machine)};${await write("process.json", configs.process)}`,
+    "--load-filaments",
+    filaments.join(";"),
+  ];
+}
+
+/** Every setting the slicer knows, with the values it uses for these presets. Takes under a second. */
+async function allSettings(configs: PresetConfigs, deps: SliceDeps): Promise<Settings> {
+  const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-settings-"));
+  try {
+    const args = [...(await loadArguments(work, configs)), "--export-settings", "settings.json"];
+    const run = await (deps.run ?? runStudio)(deps.bin, args, {
+      cwd: work,
+      timeoutMs: Math.min(deps.timeoutMs, 60_000),
+      signal: deps.signal,
+    });
+    try {
+      return JSON.parse(await readFile(path.join(work, "settings.json"), "utf8"));
+    } catch {
+      throw new UserError(
+        `Bambu Studio's command line did not name its settings (exit code ${run.code}), so the project could not be compared with the presets. Slice it in Bambu Studio's window.`,
+      );
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 }
 
 const exists = (file: string) =>
@@ -355,6 +483,41 @@ const taken = (output: string) =>
     `${output} exists already. Choose another \`output\`, or pass overwrite: true to replace it.`,
   );
 
+/** What a project changed, for the presets it is sliced with now. */
+async function projectSettings(
+  own: OwnSettings,
+  names: { machine: string; process: string; filaments: string[] },
+  configs: PresetConfigs,
+  {
+    lib,
+    deps,
+    ...choice
+  }: { lib: PresetLibrary; deps: SliceDeps } & Pick<
+    Parameters<typeof takeOver>[0],
+    "process" | "filaments" | "settings"
+  >,
+): Promise<TakeOver & { base: Settings }> {
+  const base = await allSettings(configs, deps);
+  const { machine } = names;
+  if (!own.unlisted)
+    return { ...takeOver({ lib, own, changed: own.changed, base, machine, ...choice }), base };
+  const reference = referencePresets(lib, own);
+  if (!reference) {
+    const taken = takeOver({ lib, own, changed: own.changed, base, machine, ...choice });
+    taken.notes.push(
+      "The project does not list which settings were changed, and its presets are not known here to compare it with, so none were taken over. Name them in `settings`.",
+    );
+    return { ...taken, base };
+  }
+  const same =
+    reference.machine === names.machine &&
+    reference.process === names.process &&
+    reference.filaments.join("\n") === names.filaments.join("\n");
+  const presets = same ? base : await allSettings(presetConfigs(lib, reference), deps);
+  const changed = compareWithPresets(lib, own, presets);
+  return { ...takeOver({ lib, own, changed, base, machine, ...choice }), base };
+}
+
 export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummary> {
   const { presets: lib } = deps;
   const files = [{ file: job.file, filament: job.fileFilament }, ...(job.moreFiles ?? [])];
@@ -391,14 +554,40 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
 
   const machineName = lib.machinePreset(job.model, job.nozzle);
   const machine = lib.flatten(machineName);
-  const processName = lib.processPreset(job.process, machineName, machine);
-  const wantedFilaments = job.filaments?.length ? job.filaments : [undefined];
-  if (wantedFilaments.length > MAX_FILAMENTS)
-    throw new UserError(`At most ${MAX_FILAMENTS} filaments per print.`);
-  const filaments = wantedFilaments.map((wanted) =>
-    lib.filamentPreset(wanted, job.loadedFilamentId, machineName, machine),
+  const notes: string[] = [];
+  const { own } = project;
+  const ownProcess = own && !job.process ? projectProcess(lib, own, machineName, machine) : undefined;
+  if (ownProcess?.note) notes.push(ownProcess.note);
+  const processName = ownProcess?.name ?? lib.processPreset(job.process, machineName, machine);
+  const given = job.filaments ?? [];
+  /** Filaments of the project without a preset for this printer: no matter where nothing prints with them. */
+  const standIns: number[] = [];
+  if (given.length > MAX_FILAMENTS) throw new UserError(`At most ${MAX_FILAMENTS} filaments per print.`);
+  const filaments = Array.from(
+    { length: Math.max(1, given.length, own?.filaments.length ?? 0) },
+    (_, i): { name: string; source: string; keep: boolean } => {
+      const found = own?.filaments[i] ? projectFilament(lib, own, i, machineName) : undefined;
+      if (given[i] || !own) {
+        const chosen = lib.filamentPreset(given[i], job.loadedFilamentId, machineName, machine);
+        // Named once more, e.g. to replace the next one, it is still the project's.
+        return { ...chosen, keep: Boolean(found?.related && found.name === chosen.name) };
+      }
+      if (!found) {
+        standIns.push(i + 1);
+        const chosen = lib.filamentPreset(undefined, job.loadedFilamentId, machineName, machine);
+        return { ...chosen, source: "a stand-in", keep: false };
+      }
+      if (found.note) notes.push(found.note);
+      return { name: found.name, source: "the project", keep: found.related };
+    },
   );
   const filament = filaments[0]!;
+  const withoutPreset = (numbers: number[]) =>
+    `the project's filament${numbers.length > 1 ? "s" : ""} ${numbers.map((n) => `${n} (${oneLine(own?.filaments[n - 1] ?? "")})`).join(", ")} ${numbers.length > 1 ? "have" : "has"} no preset for ${machineName}`;
+  if (own && given.length && given.length < own.filaments.length)
+    notes.push(
+      `The project has ${own.filaments.length} filaments; ${given.length === 1 ? "the one given is its filament 1" : `those given are its filaments 1 to ${given.length}`}, the others stay as they are in the project.`,
+    );
   for (const { file, filament: number } of files) {
     if (number !== undefined && number > filaments.length)
       throw new UserError(
@@ -406,14 +595,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       );
   }
 
-  const machineConfig = lib.forCommandLine(machine, machineName);
-  machineConfig.printer_settings_id = machineName;
-  // Bambu Studio's window copies this from the default; the command line needs it spelled out.
-  machineConfig.nozzle_volume_type ??= machine.default_nozzle_volume_type ?? ["Standard"];
-
+  const presetNames = { machine: machineName, process: processName, filaments: filaments.map((f) => f.name) };
+  const configs = presetConfigs(lib, presetNames);
+  const { machine: machineConfig, process: processConfig, filaments: filamentConfigs } = configs;
   const processFlat = lib.flatten(processName);
-  const processConfig = lib.forCommandLine(processFlat, processName);
-  processConfig.print_settings_id = processName;
   // Without a plate type the command line slices for the Cool Plate, whose bed temperature is far
   // too low for the plates these printers ship with.
   const modelInfo = (lib.get(String(machine.printer_model ?? ""))?.data ?? {}) as Record<string, unknown>;
@@ -425,10 +610,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     type === undefined ||
     type === "Default Plate" ||
     ((PLATES as readonly string[]).includes(type) && !unsupported.includes(type));
-  const own = project.plateTypes[Math.max(0, plateNumber - 1)];
+  const ownPlate = project.plateTypes[Math.max(0, plateNumber - 1)];
   const plate =
     job.plate ??
-    (own !== "Default Plate" && fits(own) ? own : undefined) ??
+    (ownPlate !== "Default Plate" && fits(ownPlate) ? ownPlate : undefined) ??
     String(modelInfo.default_bed_type ?? "Textured PEI Plate");
   if (!(PLATES as readonly string[]).includes(plate))
     throw new UserError(`Unknown plate "${plate}". Use one of: ${PLATES.join(", ")}.`);
@@ -445,20 +630,48 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     job.spools,
     project.colors,
   );
-  const filamentConfigs = filaments.map((f, i) => {
-    const config = lib.forCommandLine(filamentFlats[i]!, f.name);
-    config.filament_settings_id = [f.name];
-    // No preset sets a colour; Bambu Studio's window takes it from the spool.
-    config.filament_colour ??= [colors[i]!];
-    return config;
-  });
+  // No preset sets a colour; Bambu Studio's window takes it from the spool.
+  for (const [i, config] of filamentConfigs.entries()) config.filament_colour ??= [colors[i]!];
+
+  const expected: { key: string; wanted: string; filament: number; project?: true }[] = [];
+  const changedKeys = { process: [] as string[], filaments: filaments.map((): string[] => []) };
+  const fromProject: Record<string, string> = {};
+  let base: Settings | undefined;
+  if (own) {
+    const taken = await projectSettings(own, presetNames, configs, {
+      lib,
+      deps,
+      process: { name: processName, keep: ownProcess !== undefined },
+      filaments,
+      settings: new Set(Object.keys(job.settings ?? {})),
+    });
+    base = taken.base;
+    notes.push(...taken.notes);
+    const show = (value: unknown) =>
+      oneLine([...new Set(([] as unknown[]).concat(value).map(String))].join(", "));
+    Object.assign(machineConfig, taken.defaults.machine);
+    Object.assign(processConfig, taken.defaults.process, taken.process);
+    for (const { key, value, filament } of taken.same)
+      expected.push({ key, wanted: value, filament, project: true });
+    for (const [key, value] of Object.entries(taken.process)) {
+      changedKeys.process.push(key);
+      fromProject[key] = show(value);
+      expected.push({ key, wanted: String(first(value)), filament: 0, project: true });
+    }
+    for (const [i, config] of filamentConfigs.entries()) {
+      Object.assign(config, taken.defaults.filaments[i], taken.filaments[i]);
+      for (const [key, value] of Object.entries(taken.filaments[i]!)) {
+        changedKeys.filaments[i]!.push(key);
+        fromProject[filaments.length > 1 ? `${key} (filament ${i + 1})` : key] = show(value);
+        expected.push({ key, wanted: String(first(value)), filament: i, project: true });
+      }
+    }
+  }
 
   // Presets list only what differs from Bambu Studio's built-in defaults, so a key missing from
   // them can still be a real setting. Whether the slicer knew a key is checked after slicing,
   // against the settings it wrote into the result.
   const changed: Record<string, string> = {};
-  const expected: { key: string; wanted: string; filament: number }[] = [];
-  const changedKeys = { process: [] as string[], filament: [] as string[] };
   for (const [key, value] of Object.entries(job.settings ?? {})) {
     if (METADATA_KEYS.has(key) || /_settings_id$|^compatible_|^curr_bed_type$/.test(key)) {
       throw new UserError(`"${key}" cannot be changed as a setting.`);
@@ -472,7 +685,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       filamentConfigs.forEach((config, i) => {
         config[key] = settingValue(values[i]!, filamentFlats[i]![key]);
       });
-      changedKeys.filament.push(key);
+      for (const keys of changedKeys.filaments) keys.push(key);
       changed[key] = values.map(settingText).join(", ");
       expected.push(...values.map((v, i) => ({ key, wanted: settingText(v), filament: i })));
       continue;
@@ -490,19 +703,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     expected.push({ key, wanted: changed[key], filament: 0 });
   }
 
-  const notes: string[] = [];
   await mkdir(path.dirname(output), { recursive: true });
 
   const work = await mkdtemp(path.join(os.tmpdir(), "bambulab-mcp-v2-slice-"));
   try {
-    const write = async (name: string, config: unknown) => {
-      const file = path.join(work, name);
-      await writeFile(file, JSON.stringify(config, null, 2));
-      return file;
-    };
-    const filamentFiles: string[] = [];
-    for (const [i, config] of filamentConfigs.entries())
-      filamentFiles.push(await write(`filament_${i + 1}.json`, config));
     // One filament per input file. A 3MF brings its own assignment, unless the caller names one.
     const assign = files.some((f) => f.filament !== undefined);
     // The plate type a project names for its plates wins over the settings. When another one is on
@@ -510,14 +714,13 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     let model = job.file;
     const wrong = (type: string | undefined) =>
       type !== undefined && type !== plate && (job.plate !== undefined || !fits(type));
+    const updates: Record<string, string> = {};
     if (project.plateTypes.some(wrong)) {
-      model = path.join(work, "project.3mf");
       if (!job.plate)
         notes.push(
           `The project names the build plate "${project.plateTypes.find(wrong)}", which is not known for this printer, so it was sliced for the ${plate}; \`plate\` names another one.`,
         );
-      const settings = await readEntryText(job.file, MODEL_SETTINGS);
-      await patchArchive(job.file, { [MODEL_SETTINGS]: replacePlateType(settings, plate) }, model);
+      updates[MODEL_SETTINGS] = replacePlateType(await readEntryText(job.file, MODEL_SETTINGS), plate);
     }
     // The layout of a project fits the bed it was made for; on another one the objects would lie outside.
     const otherBed =
@@ -525,6 +728,53 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       project.bed !== undefined &&
       project.bed !== (bedOf(machine) ?? project.bed);
     const arrange = job.arrange || otherBed;
+    // The command line refuses a project with a script, and a script from a file must not run anyway.
+    // On another bed it keeps the prime tower where it was, maybe outside, unless the project already
+    // names the new printer.
+    if (project.script || (otherBed && base)) {
+      const settings = JSON.parse(await readEntryText(job.file, PROJECT_SETTINGS));
+      const kept = otherBed && base ? flushing(settings, base) : undefined;
+      updates[PROJECT_SETTINGS] = JSON.stringify({
+        ...settings,
+        ...(kept ? { ...base, ...kept.values, filament_colour: colors } : {}),
+        post_process: [],
+      });
+      if (kept?.lost && filaments.length > 1)
+        notes.push(
+          "The project's flushing volumes are for another number of filaments or nozzles, so Bambu Studio's own were used.",
+        );
+    }
+    if (project.script) {
+      notes.push(
+        "The project names a script to run after slicing (post_process). It was left out and did not run.",
+      );
+    }
+    if (project.layers) {
+      Object.assign(updates, project.layers.files);
+      const heights = project.layers.heights.filter((height) => height !== "?");
+      const at = heights.length
+        ? ` at ${heights.slice(0, 10).join(", ")}${heights.length > 10 ? ", …" : ""}`
+        : "";
+      if (project.layers.heights.length)
+        notes.push(
+          `The project inserts G-code of its own${at}, which is never taken over from a file; it was left out.`,
+        );
+      if (project.layers.unreadable)
+        notes.push(
+          "What the project inserts at layers (pauses, filament changes, G-code) could not be read and was left out.",
+        );
+    }
+    // For projects from before 2.0 the command line puts old values over the ones it is given: normal
+    // supports instead of trees, another prime tower. With a newer version in the file it does not.
+    if (project.old && !/^0?1\./.test(deps.version ?? ""))
+      updates[MODEL] = (await readEntryText(job.file, MODEL)).replace(
+        APPLICATION,
+        (_, start: string) => `${start}02.00.00.00`,
+      );
+    if (Object.keys(updates).length) {
+      model = path.join(work, "project.3mf");
+      await patchArchive(job.file, updates, model);
+    }
     if (otherBed && !job.arrange)
       notes.push(
         `The project was made for a ${project.printer ?? "printer"} with another bed, so its objects were arranged anew.`,
@@ -532,12 +782,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     const copied = copyArguments(copies, [model, ...files.slice(1).map((f) => f.file)], project);
     const { x = 0, y = 0, z = 0 } = job.rotate ?? {};
     const args = [
-      "--datadir",
-      path.join(work, "data"),
-      "--load-settings",
-      `${await write("machine.json", machineConfig)};${await write("process.json", processConfig)}`,
-      "--load-filaments",
-      filamentFiles.join(";"),
+      ...(await loadArguments(work, configs)),
       ...(assign ? ["--load-filament-ids", files.map((f) => f.filament ?? 1).join(",")] : []),
       // 2: a Bambu Studio project keeps its layout, everything else is arranged.
       "--arrange",
@@ -589,14 +834,22 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       const hint =
         project.plates.length && !arrange && LAYOUT_ERRORS.has(code > 0 ? code - 256 : code)
           ? " The project kept its layout; arrange: true places the objects anew."
-          : "";
+          : Object.keys(fromProject).length
+            ? ` Settings from the project were used (${Object.keys(fromProject).join(", ")}); \`settings\` changes single ones, and with \`process\` those of its process are left out.`
+            : "";
+      const replaced = standIns.length
+        ? ` ${withoutPreset(standIns).replace(/^t/, "T")}; \`filaments\` names others, counted from filament 1.`
+        : "";
       const lastLines = log
         .split("\n")
-        .filter((line) => /error|fail/i.test(line))
+        // The line after this one names the setting.
+        .filter(
+          (line, i, all) => /error|fail/i.test(line) || /^Param values in .*error/.test(all[i - 1] ?? ""),
+        )
         .slice(-3)
         .join(" | ");
       throw new UserError(
-        `Bambu Studio could not slice the model for ${machineName}: ${detail ?? `exit code ${code}`}.${hint}${lastLines ? ` Log: ${lastLines.slice(0, 600)}` : ""}`,
+        `Bambu Studio could not slice the model for ${machineName}: ${detail ?? `exit code ${code}`}.${hint}${replaced}${lastLines ? ` Log: ${lastLines.slice(0, 600)}` : ""}`,
       );
     }
 
@@ -605,6 +858,19 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     );
     const decoder = new TextDecoder();
     const entryText = (name: string) => (entries[name] ? decoder.decode(entries[name]) : "");
+    // The result names the filaments that print: painted faces, supports and infill included.
+    const printing = new Set(
+      [...entryText(SLICE_INFO).matchAll(/<filament id="(\d+)"/g)].map((m) => Number(m[1])),
+    );
+    const missing = standIns.filter((number) => printing.has(number));
+    if (missing.length)
+      throw new UserError(
+        `Not sliced: ${withoutPreset(missing)}, and the model prints with ${missing.length > 1 ? "them" : "it"}. Name what to use instead in \`filaments\`: a list of the project's filaments from number 1 up to ${missing.at(-1)}, in their order. list_presets shows them.`,
+      );
+    if (standIns.length)
+      notes.push(
+        `${withoutPreset(standIns).replace(/^t/, "T")}. Nothing is printed with ${standIns.length > 1 ? "them" : "it"}.`,
+      );
     // Copies of a project that do not fit are left out without a word.
     const wantedObjects = project.plates[plateNumber - 1];
     if (copies > 1 && wantedObjects) {
@@ -626,7 +892,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     }
     // A project can bring more filaments than were given; those keep what the command line wrote.
     const names = ([] as unknown[]).concat(used.filament_settings_id ?? filaments.map((f) => f.name));
-    for (const { key, wanted, filament: number } of expected) {
+    for (const { key, wanted, filament: number, project: taken } of expected) {
       if (!(key in used)) {
         const similar = Object.keys(used)
           .filter((k) => k.includes(key) || key.includes(k))
@@ -636,11 +902,10 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
         );
       }
       // Some settings come once per filament, on printers with several nozzles once per nozzle type too.
-      const values = ([] as unknown[]).concat(used[key]);
-      const value = values[number * Math.max(1, Math.floor(values.length / names.length))];
+      const value = ofFilament({ ...used, filament_settings_id: names }, key, number)[0] ?? first(used[key]);
       if (!sameSetting(value, wanted))
         notes.push(
-          `${key}${number ? ` of filament ${number + 1}` : ""}: asked for ${wanted}, Bambu Studio used ${value}.`,
+          `${key}${number ? ` of filament ${number + 1}` : ""}: ${taken ? "the project has" : "asked for"} ${wanted}, Bambu Studio used ${value}.`,
         );
     }
 
@@ -669,7 +934,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       ...names.map((_, i) =>
         list([
           ...already(i + 1),
-          ...(filaments[i] ? [...changedKeys.filament, ...lib.userChanges(filaments[i].name)] : []),
+          ...(filaments[i] ? [...changedKeys.filaments[i]!, ...lib.userChanges(filaments[i].name)] : []),
         ]),
       ),
       "",
@@ -694,6 +959,9 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       ...(filaments.length > 1 ? { filaments: filaments.map((f) => f.name) } : {}),
       plate,
     };
+    if (ownProcess || filaments.some((f) => f.keep || f.source === "the project"))
+      summary.from_project = true;
+    if (Object.keys(fromProject).length > 0) summary.project_settings = fromProject;
     if (Object.keys(changed).length > 0) summary.changed_settings = changed;
     const seconds = Number(xmlAttribute(info, "prediction"));
     const time = printDuration(seconds);
@@ -720,7 +988,7 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       );
     }
     if (warnings.length > 0) summary.warnings = warnings;
-    if (notes.length > 0) summary.notes = notes;
+    if (notes.length > 0) summary.notes = notes.map((note) => oneLine(note, 2000));
     return summary;
   } finally {
     await rm(work, { recursive: true, force: true });

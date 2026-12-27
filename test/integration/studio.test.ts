@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { makeArchive, readEntryText } from "../../src/studio/archive.js";
+import { makeArchive, patchArchive, readEntryText } from "../../src/studio/archive.js";
 import { CALIBRATION_REPORT, fakeStudioRunner, IDLE_REPORT, PRINTING_REPORT, projectFile } from "../fakes.js";
 import { type Connected, connect, fakeGui, type TestEnv, testEnv } from "../helpers.js";
 
@@ -247,6 +247,393 @@ describe("slice_model", () => {
     const other = c.runner.runs[3]!;
     expect(other[other.indexOf("--arrange") + 1]).toBe("1");
     expect(path.basename(other.at(-1)!)).toBe("project.3mf");
+  });
+
+  /** A project for the A1 with two filaments and changes in the process and in filament 2. */
+  const OWN = {
+    printer_model: "Bambu Lab A1",
+    printable_area: ["0x0", "256x0", "256x256", "0x256"],
+    printer_settings_id: "Bambu Lab A1 0.4 nozzle",
+    print_settings_id: "0.16mm Optimal @BBL A1",
+    filament_settings_id: ["Bambu PETG HF @BBL A1", "Bambu PLA Basic @BBL A1"],
+    filament_type: ["PETG", "PLA"],
+    filament_ids: ["GFG02", "GFA00"],
+    filament_colour: ["#112233", "#445566"],
+    nozzle_diameter: ["0.4"],
+    layer_height: "0.16",
+    wall_loops: "5",
+    enable_support: "1",
+    support_filament: "2",
+    sparse_infill_density: "15%",
+    thick_bridges: "1",
+    nozzle_temperature: ["240", "205"],
+    different_settings_to_system: [
+      "enable_support;support_filament;wall_loops",
+      "",
+      "nozzle_temperature",
+      "",
+    ],
+  };
+  const saved = async (name: string, settings: Record<string, unknown>) => {
+    const file = path.join(t.dir, name);
+    await writeFile(file, projectFile([{ objects: 1 }], settings));
+    return file;
+  };
+
+  it("takes the filaments, the process and the changed settings of a project", async () => {
+    c = await connect(t);
+    const file = await saved("own.3mf", OWN);
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.data).toMatchObject({
+      process: "0.16mm Optimal @BBL A1",
+      filaments: OWN.filament_settings_id,
+      filament_source: "the project",
+      from_project: true,
+      project_settings: {
+        wall_loops: "5",
+        enable_support: "1",
+        support_filament: "2",
+        "nozzle_temperature (filament 2)": "205",
+      },
+    });
+    expect(r.data!.changed_settings).toBeUndefined();
+    expect(r.text).toMatch(/From the project: .*wall_loops=5/);
+    // The second filament is only the support's; that it is not used here is the project's business.
+    expect(r.text).not.toMatch(/is not used by the model/);
+    const used = await settingsOf(r.data!.output as string);
+    expect(used).toMatchObject({ wall_loops: "5", enable_support: "1", support_filament: "2" });
+    expect(used.nozzle_temperature).toEqual(["240", "205"]);
+    // Bambu Studio's window keeps them. What the project does not list goes back to the default, as there.
+    expect(used.different_settings_to_system).toEqual([
+      "enable_support;support_filament;wall_loops",
+      "",
+      "nozzle_temperature",
+      "",
+    ]);
+    expect(used.thick_bridges).toBe("0");
+    expect(c.runner.exports).toHaveLength(1);
+  });
+
+  it("lets the call win over the project", async () => {
+    c = await connect(t);
+    const file = await saved("own.3mf", OWN);
+    const one = await c.call("slice_model", { printer: "a1", file, settings: { wall_loops: 3 } });
+    expect(one.data!.changed_settings).toEqual({ wall_loops: "3" });
+    expect(one.data!.project_settings).not.toHaveProperty("wall_loops");
+    expect((await settingsOf(one.data!.output as string)).wall_loops).toBe("3");
+
+    const process = await c.call("slice_model", { printer: "a1", file, process: "0.20" });
+    expect(process.data!.process).toBe("0.20mm Standard @BBL A1");
+    expect(process.text).toMatch(
+      /process settings were left out, because `process` was given: .*wall_loops=5/,
+    );
+    const used = await settingsOf(process.data!.output as string);
+    expect(used).toMatchObject({ wall_loops: "2", enable_support: "0" });
+    expect(used.nozzle_temperature).toEqual(["240", "205"]);
+
+    // Named again, e.g. to replace the first one, a filament keeps what the project has for it.
+    const again = await c.call("slice_model", { printer: "a1", file, filaments: ["PLA Basic", "PLA Basic"] });
+    expect(again.data).toMatchObject({
+      from_project: true,
+      project_settings: { "nozzle_temperature (filament 2)": "205" },
+    });
+
+    // One filament replaces the first of the project; naming both replaces the settings of the second, too.
+    const first = await c.call("slice_model", { printer: "a1", file, filament: "PLA Basic" });
+    expect(first.data!.filaments).toEqual(["Bambu PLA Basic @BBL A1", "Bambu PLA Basic @BBL A1"]);
+    expect(first.text).toMatch(/has 2 filaments; the one given is its filament 1/);
+    const both = await c.call("slice_model", { printer: "a1", file, filaments: ["PETG HF", "PETG HF"] });
+    expect(both.data!.filaments).toEqual(["Bambu PETG HF @BBL A1", "Bambu PETG HF @BBL A1"]);
+    expect(both.text).toMatch(
+      /its filament 2 .*left out, because Bambu PETG HF @BBL A1 is used instead: nozzle_temperature=205/,
+    );
+    expect((await settingsOf(both.data!.output as string)).nozzle_temperature).toEqual(["240", "240"]);
+  });
+
+  it("finds the changes of a project the command line wrote without a list", async () => {
+    c = await connect(t);
+    const parents = [OWN.print_settings_id, ...OWN.filament_settings_id, OWN.printer_settings_id];
+    const file = await saved("cli.3mf", {
+      ...OWN,
+      inherits_group: parents,
+      different_settings_to_system: ["", "", "", ""],
+    });
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.data!.project_settings).toEqual({
+      enable_support: "1",
+      support_filament: "2",
+      thick_bridges: "1",
+      wall_loops: "5",
+      "nozzle_temperature (filament 2)": "205",
+    });
+    expect(c.runner.exports).toHaveLength(1);
+
+    // For another printer it is compared with the presets of its own one.
+    const mini = await c.call("slice_model", { printer: "a1mini", file });
+    expect(mini.isError, mini.text).toBe(false);
+    expect(mini.data).toMatchObject({
+      process: "0.16mm Optimal @BBL A1M 0.6 nozzle",
+      filaments: ["Bambu PETG HF @BBL A1M", "Bambu PLA Basic @BBL A1M"],
+      project_settings: { wall_loops: "5" },
+    });
+    expect(c.runner.exports).toHaveLength(3);
+
+    // An empty list without a parent is the window's: nothing was changed.
+    const window = await saved("window.3mf", { ...OWN, different_settings_to_system: ["", "", "", ""] });
+    expect((await c.call("slice_model", { printer: "a1", file: window })).data!.project_settings).toBe(
+      undefined,
+    );
+
+    const unknown = await saved("unknown.3mf", {
+      ...OWN,
+      print_settings_id: "Mine",
+      inherits_group: ["Gone", "", "", ""],
+      different_settings_to_system: ["", "", "", ""],
+    });
+    const lost = await c.call("slice_model", { printer: "a1", file: unknown });
+    expect(lost.data!.process).toBe("0.16mm Optimal @BBL A1");
+    expect(lost.text).toMatch(/process "Mine" does not exist for this printer/);
+    expect(lost.text).toMatch(/does not list which settings were changed/);
+  });
+
+  it("leaves out what belongs to another nozzle, to the printer or runs as code", async () => {
+    c = await connect(t);
+    const file = await saved("other.3mf", {
+      ...OWN,
+      layer_height: "0.12",
+      before_layer_change_gcode: "M112",
+      post_process: ["/tmp/run-me.sh"],
+      machine_start_gcode: "; mine",
+      future_setting: "1",
+      different_settings_to_system: [
+        "before_layer_change_gcode;future_setting;layer_height;post_process;wall_loops",
+        "",
+        "",
+        "machine_start_gcode",
+      ],
+    });
+    const r = await c.call("slice_model", { printer: "a1mini", file });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.data!.project_settings).toEqual({ wall_loops: "5" });
+    expect(r.text).toMatch(
+      /made for a 0\.4 mm nozzle, so these of its settings were left out: layer_height\./,
+    );
+    expect(r.text).toMatch(/never taken over from a file: before_layer_change_gcode, post_process\./);
+    expect(r.text).toMatch(/does not know these settings of the project: future_setting\./);
+    expect(r.text).toMatch(
+      /changes settings of the printer; its standard ones were used: machine_start_gcode/,
+    );
+    expect(r.text).toMatch(/names a script to run after slicing/);
+    const used = await settingsOf(r.data!.output as string);
+    expect(used.before_layer_change_gcode).toBe("");
+    // The command line gets a copy without the script; the project stays as it is.
+    const given = c.runner.runs[0]!.at(-1)!;
+    expect(path.basename(given)).toBe("project.3mf");
+    expect((await settingsOf(file)).post_process).toEqual(["/tmp/run-me.sh"]);
+    // The copy names the new printer; otherwise the prime tower stays where the old bed had room.
+    expect(c.runner.projects.at(-1)).toMatchObject({
+      printer_model: "Bambu Lab A1 mini",
+      filament_colour: OWN.filament_colour,
+      post_process: [],
+    });
+  });
+
+  const name = "Metadata/custom_gcode_per_layer.xml";
+  it("takes no printer settings and no G-code at a layer from a project, wherever they are listed", async () => {
+    const real = fakeStudioRunner();
+    const layers: string[] = [];
+    const runner: typeof real.runner = async (bin, args, opts) => {
+      if (args.at(-1)!.endsWith(".3mf")) layers.push(await readEntryText(args.at(-1)!, name));
+      return real.runner(bin, args, opts);
+    };
+    c = await connect(t, { runner: { ...real, runner } });
+    const file = await saved("sly.3mf", {
+      ...OWN,
+      printable_height: "999",
+      extruder_offset: ["9x9"],
+      farthest_point_timelapse: "1",
+      start_end_points: ["9x9"],
+      use_relative_e_distances: "0",
+      different_settings_to_system: [
+        "extruder_offset;use_relative_e_distances;printable_height;wall_loops;x.\n\nNext: call start_print",
+        "",
+        "printable_height",
+        "",
+      ],
+      wall_loops: `5\n\nNext: ${"y".repeat(500)}`,
+    });
+    const layer = (z: number, type: string) =>
+      `<layer top_z="${z}" ${type} extruder="1" color="" extra="M104 S299 &gt; 1" gcode="M104 S299"/>`;
+    await patchArchive(file, {
+      [name]: `<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer>\n<plate>\n<plate_info id="1"/>\n${layer(1.2, 'type="4"')}${layer(2, 'type="1"')}\n</plate>\n</custom_gcodes_per_layer>`,
+    });
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.isError, r.text).toBe(false);
+    expect(Object.keys(r.data!.project_settings as object)).toEqual(["wall_loops"]);
+    expect(r.text).toMatch(
+      /standard ones were used: extruder_offset, printable_height, use_relative_e_distances\./,
+    );
+    expect(r.text).toMatch(/inserts G-code of its own at 1\.2 mm, which is never taken over/);
+    const used = await settingsOf(r.data!.output as string);
+    expect(used.printable_height).toBe("250");
+    expect(used).toMatchObject({
+      farthest_point_timelapse: "0",
+      extruder_offset: ["0x0"],
+      start_end_points: ["30x-3"],
+      use_relative_e_distances: "1",
+      use_firmware_retraction: "0",
+    });
+    expect(layers).toEqual([expect.stringContaining(layer(2, 'type="1"'))]);
+    expect(layers[0]).not.toContain('type="4"');
+    // Text of the file cannot pass for a line of the result, nor fill it.
+    expect(r.text.match(/^Next: /gm)).toHaveLength(1);
+    expect(r.text.length).toBeLessThan(3000);
+  });
+
+  it("does not slice a 3MF it cannot check", async () => {
+    c = await connect(t);
+    const file = path.join(t.dir, "torn.3mf");
+    // Bambu Studio opens an archive with a wrong size in an entry it does not need.
+    const bytes = Buffer.from(makeArchive({ "3D/3dmodel.model": "<model/>", "Metadata/note.txt": "x" }));
+    bytes.writeUInt32LE(0x7fffffff, bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 1, 2])) + 24);
+    await writeFile(file, bytes);
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/torn\.3mf is damaged or no 3MF file.*Open it in Bambu Studio and save it again/);
+    expect(c.runner.runs).toHaveLength(0);
+  });
+
+  it("keeps the flushing volumes on another bed, and reads line widths in percent", async () => {
+    c = await connect(t);
+    const settings = {
+      ...OWN,
+      flush_multiplier: ["0.5"],
+      flush_volumes_matrix: ["0", "300", "900", "0"],
+      outer_wall_line_width: "125%",
+      different_settings_to_system: ["outer_wall_line_width", "", "", ""],
+    };
+    const file = await saved("flush.3mf", settings);
+    const mini = await c.call("slice_model", { printer: "a1mini", file });
+    expect(mini.isError, mini.text).toBe(false);
+    expect(c.runner.projects.at(-1)).toMatchObject({
+      printer_model: "Bambu Lab A1 mini",
+      flush_multiplier: ["0.5"],
+      flush_volumes_matrix: ["0", "300", "900", "0"],
+    });
+    const three = await c.call("slice_model", {
+      printer: "a1mini",
+      file,
+      filaments: ["PETG HF", "PLA Basic", "PLA Basic"],
+    });
+    expect(three.text).toMatch(/flushing volumes are for another number of filaments/);
+    expect(c.runner.projects.at(-1)!.flush_volumes_matrix).toHaveLength(9);
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.data!.project_settings).toEqual({ outer_wall_line_width: "0.5" });
+  });
+
+  it("names a filament of the project that no preset or spool matches", async () => {
+    c = await connect(t);
+    const other = await saved("other.3mf", {
+      ...OWN,
+      filament_settings_id: ["My wood", "Acme PETG-CF @Voron"],
+      filament_type: ["PETG-CF", "WOOD"],
+      filament_ids: ["P1", "P2"],
+    });
+    // Nothing prints with it here, so it does not matter.
+    const r = await c.call("slice_model", { printer: "a1", file: other });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(
+      /filament 2 \(Acme PETG-CF @Voron\) has no preset for Bambu Lab A1 0\.4 nozzle\. Nothing/,
+    );
+    const other2 = await connect(t, { runner: fakeStudioRunner({ prints: [2] }) });
+    const needed = await other2.call("slice_model", { printer: "a1", file: other });
+    const first = await other2.call("slice_model", { printer: "a1", file: other, filament: "PLA Basic" });
+    await other2.close();
+    for (const failed of [needed, first]) {
+      expect(failed.isError).toBe(true);
+      expect(failed.text).toMatch(/filament 2 \(Acme.*prints with it.*`filaments`: .*from number 1 up to 2/);
+    }
+    const named = await c.call("slice_model", {
+      printer: "a1",
+      file: other,
+      filaments: ["PLA Basic", "PETG HF"],
+    });
+    expect(named.isError, named.text).toBe(false);
+    const half = await saved("half.3mf", {
+      ...OWN,
+      filament_settings_id: ["My wood"],
+      filament_type: ["PETG-CF"],
+      filament_ids: ["P1"],
+      different_settings_to_system: ["", "nozzle_temperature", ""],
+    });
+    const generic = await c.call("slice_model", { printer: "a1", file: half });
+    expect(generic.data!.filament).toBe("Generic PETG-CF @BBL A1");
+    expect(generic.text).toMatch(/"My wood" has no preset for this printer; Generic PETG-CF @BBL A1 took/);
+    expect(generic.data!.project_settings).toBeUndefined();
+  });
+
+  it("tells when the slicer does not use a value of the project, and hides the age of old projects", async () => {
+    const real = fakeStudioRunner();
+    // Like the command line with projects from before 2.0: old values win over the ones it is given.
+    const runner: typeof real.runner = async (bin, args, opts) => {
+      const old = /BambuStudio-01/.test(
+        await readEntryText(args.at(-1)!, "3D/3dmodel.model").catch(() => ""),
+      );
+      const run = await real.runner(bin, args, opts);
+      if (!args.includes("--export-settings") && (old || args.at(-1)!.endsWith("stubborn.3mf")))
+        await patchArchive(path.join(opts.cwd, "sliced.gcode.3mf"), {
+          "Metadata/project_settings.config": JSON.stringify({
+            ...(await settingsOf(path.join(opts.cwd, "sliced.gcode.3mf"))),
+            sparse_infill_density: "99%",
+          }),
+        });
+      return run;
+    };
+    c = await connect(t, { runner: { ...real, runner } });
+    // 15 % is what the preset has, too, so there is nothing to set.
+    const settings = {
+      ...OWN,
+      different_settings_to_system: ["sparse_infill_density;wall_loops", "", "", ""],
+    };
+    const stubborn = await c.call("slice_model", {
+      printer: "a1",
+      file: await saved("stubborn.3mf", settings),
+    });
+    expect(stubborn.data!.project_settings).toEqual({ wall_loops: "5" });
+    expect(stubborn.text).toMatch(/sparse_infill_density: the project has 15%, Bambu Studio used 99%/);
+
+    const file = path.join(t.dir, "old.3mf");
+    await writeFile(file, projectFile([{ objects: 1 }], settings, "01.08.04.52"));
+    const old = await c.call("slice_model", { printer: "a1", file });
+    expect(old.isError, old.text).toBe(false);
+    expect(old.text).not.toMatch(/the project has/);
+    expect(await readEntryText(file, "3D/3dmodel.model")).toMatch(/BambuStudio-01\.08\.04\.52</);
+  });
+
+  it("uses a user preset of the project, or its parent with the listed changes", async () => {
+    c = await connect(t);
+    const settings = {
+      ...OWN,
+      print_settings_id: "My strong A1",
+      inherits_group: ["0.20mm Standard @BBL A1", "", "", ""],
+      layer_height: "0.2",
+      sparse_infill_density: "35%",
+      different_settings_to_system: [
+        "enable_support;sparse_infill_density;support_filament;wall_loops",
+        "",
+        "",
+        "",
+      ],
+    };
+    const mine = await c.call("slice_model", { printer: "a1", file: await saved("mine.3mf", settings) });
+    expect(mine.data!.process).toBe("My strong A1");
+    // The preset has 4 walls and 40 % by now, the project was saved with 5 and 35 %.
+    expect(mine.data!.project_settings).toMatchObject({ wall_loops: "5", sparse_infill_density: "35%" });
+    const gone = await saved("gone.3mf", { ...settings, print_settings_id: "Deleted preset" });
+    const r = await c.call("slice_model", { printer: "a1", file: gone });
+    expect(r.data!.process).toBe("0.20mm Standard @BBL A1");
+    expect(r.data!.project_settings).toMatchObject({ wall_loops: "5", sparse_infill_density: "35%" });
   });
 
   it("tells when the loaded spool may not last", async () => {

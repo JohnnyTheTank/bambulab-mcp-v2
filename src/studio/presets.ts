@@ -93,6 +93,8 @@ export class PresetLibrary {
   private index: Map<string, Entry> | undefined;
   private flatCache = new Map<string, Record<string, unknown>>();
   private userSignature = "";
+  private kinds: Map<string, string> | undefined;
+  private fitting = new Map<string, string[]>();
 
   constructor(
     readonly systemDir: string,
@@ -178,6 +180,18 @@ export class PresetLibrary {
     return merged;
   }
 
+  /** The kind of preset that sets a key, by Bambu Studio's own presets; undefined when none of them does. */
+  kindOf(key: string): string | undefined {
+    if (!this.kinds) {
+      this.kinds = new Map();
+      // The filaments last: a few process presets repeat one of their keys.
+      for (const wanted of ["machine", "process", "filament"])
+        for (const { data, kind, user } of this.presets().values())
+          if (kind === wanted && !user) for (const k of Object.keys(data)) this.kinds.set(k, kind);
+    }
+    return this.kinds.get(key);
+  }
+
   /** The preset that ships with Bambu Studio at the root of a user preset's chain. */
   systemName(name: string): string {
     let entry = this.presets().get(name);
@@ -194,7 +208,10 @@ export class PresetLibrary {
   }
 
   /** Presets of one kind that can be chosen and fit the machine. */
-  choices(kind: PresetKind, machineName: string): string[] {
+  choices(kind: PresetKind, machineName: string): readonly string[] {
+    const id = `${kind}\n${machineName}`;
+    const known = this.fitting.get(id);
+    if (known) return known;
     const names: string[] = [];
     for (const [name, { data, kind: presetKind }] of this.presets()) {
       if (presetKind !== kind || data.instantiation === "false") continue;
@@ -206,7 +223,9 @@ export class PresetLibrary {
       }
       if (Array.isArray(compatible) && compatible.includes(machineName)) names.push(name);
     }
-    return names.sort();
+    names.sort();
+    this.fitting.set(id, names);
+    return names;
   }
 
   /** Models with machine presets, as Bambu Studio names them ("A1 mini", "X1 Carbon"). */

@@ -69,6 +69,7 @@ function foreign3mf(box: Box): Uint8Array {
 }
 
 const MODEL = "3D/3dmodel.model";
+const SETTINGS = "Metadata/project_settings.config";
 const ITEM = /(<item [^>]*transform="(?:\S+ ){9})(\S+) (\S+) ([^"]*)"/g;
 /** Where the objects of a project lie: x and y of each. */
 const places = async (file: string) =>
@@ -271,6 +272,135 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
     expect(await objects(await sliced({ file, copies: 3 }))).toEqual([6]);
   });
 
+  it("slices a project with its own filaments and settings", async () => {
+    const table = path.join(t.dir, "table.stl");
+    await writeFile(table, stl([0, 0, 0, 8, 8, 10], [0, 0, 10, 30, 8, 2]));
+    const first = await c.call("slice_model", {
+      printer: "a1",
+      file: table,
+      process: "0.16",
+      filaments: ["Bambu PLA Pure", "Bambu Support For PLA/PETG"],
+      settings: {
+        wall_loops: 4,
+        enable_support: true,
+        support_interface_filament: 2,
+        brim_type: "outer_only",
+        nozzle_temperature: [222, 219],
+      },
+    });
+    expect(first.isError, first.text).toBe(false);
+    const from = first.data!.output as string;
+    const settings = JSON.parse(await readEntryText(from, SETTINGS));
+    const own = {
+      process: "0.16mm Optimal @BBL A1",
+      filaments: ["Bambu PLA Pure @BBL A1", "Bambu Support For PLA/PETG @BBL A1"],
+      project_settings: {
+        wall_loops: "4",
+        enable_support: "1",
+        support_interface_filament: "2",
+        brim_type: "outer_only",
+        "nozzle_temperature (filament 1)": "222",
+        "nozzle_temperature (filament 2)": "219",
+      },
+      // Not the time: the command line slows a plain model down, but not a project.
+      filament_g: first.data!.filament_g,
+    };
+    // As the window saves it: with a list of the changes. A stray value that is not listed is dropped.
+    const listed = await project("listed", from);
+    await patchArchive(listed, {
+      [SETTINGS]: JSON.stringify({
+        ...settings,
+        pre_start_fan_time: ["7"],
+        thick_bridges: "1",
+        farthest_point_timelapse: "1",
+      }),
+    });
+    const again = await c.call("slice_model", { printer: "a1", file: listed });
+    expect(again.isError, again.text).toBe(false);
+    expect(again.data).toMatchObject(own);
+    expect(again.text).toMatch(/no PLA-S is loaded in a1 \(loaded: PETG, PLA\)/);
+    const used = JSON.parse(await readEntryText(again.data!.output as string, SETTINGS));
+    expect(used).toMatchObject({ thick_bridges: "0", farthest_point_timelapse: "0" });
+    expect(used.pre_start_fan_time).not.toContain("7");
+    expect(used.different_settings_to_system).toEqual(settings.different_settings_to_system);
+    // As the command line writes it: without the list. A script in it neither runs nor stops the slicing.
+    const marker = path.join(t.dir, "ran");
+    const unlisted = await project("unlisted", from);
+    await patchArchive(unlisted, {
+      [SETTINGS]: JSON.stringify({
+        ...settings,
+        different_settings_to_system: ["", "", "", ""],
+        inherits_group: [own.process, ...own.filaments, "Bambu Lab A1 0.4 nozzle"],
+        post_process: [`/usr/bin/touch ${marker}`],
+      }),
+    });
+    const compared = await c.call("slice_model", { printer: "a1", file: unlisted });
+    expect(compared.isError, compared.text).toBe(false);
+    expect(compared.data).toMatchObject({ ...own, print_seconds: again.data!.print_seconds });
+    expect(compared.text).toMatch(/names a script/);
+    expect(existsSync(marker)).toBe(false);
+    // Another printer and nozzle, and a preset of the caller's choice.
+    const mini = await c.call("slice_model", { printer: "a1mini", file: listed });
+    expect(mini.isError, mini.text).toBe(false);
+    expect(mini.data).toMatchObject({
+      // Bambu Studio has this one for 0.6 and 0.8 mm under one name.
+      filaments: ["Bambu PLA Pure @BBL A1M 0.8 nozzle", "Bambu Support For PLA/PETG @BBL A1M"],
+      project_settings: { wall_loops: "4", brim_type: "outer_only" },
+    });
+    const plain = await c.call("slice_model", { printer: "a1", file: listed, process: "0.20" });
+    expect(plain.text).toMatch(/process settings were left out.*brim_type=outer_only/);
+    expect(JSON.parse(await readEntryText(plain.data!.output as string, SETTINGS)).brim_type).toBe(
+      "auto_brim",
+    );
+  });
+
+  it("never takes G-code or printer settings from a project", async () => {
+    const file = await project("sly", await sliced({ file: cube }));
+    const settings = JSON.parse(await readEntryText(file, SETTINGS));
+    const layer = (z: number, type: string) =>
+      `<layer top_z="${z}" ${type} extruder="1" color="" extra="M117 leak ${z}" gcode="M117 leak ${z}"/>`;
+    const layers = ["0", "1", "2", "3", "4", "5"].map((type, i) => layer(0.6 + i * 0.4, `type="${type}"`));
+    await patchArchive(file, {
+      [SETTINGS]: JSON.stringify({
+        ...settings,
+        machine_max_acceleration_x: ["777", "777"],
+        use_relative_e_distances: "0",
+        use_firmware_retraction: "1",
+        layer_change_gcode: "M117 leak",
+        different_settings_to_system: ["layer_change_gcode;machine_max_acceleration_x", "", ""],
+      }),
+      // Bambu Studio finds it in this spelling, too.
+      "metadata/Custom_gcode_per_layer.xml": `<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer>\n<plate>\n<plate_info id="1"/>\n${[...layers, layer(3, "")].join("\n")}\n<mode value="SingleExtruder"/>\n</plate>\n</custom_gcodes_per_layer>`,
+    });
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(/G-code of its own at 0\.6 mm, 2\.2 mm, 2\.6 mm, 3 mm/);
+    expect(r.text).toMatch(
+      /settings of the printer; its standard ones were used: machine_max_acceleration_x/,
+    );
+    const gcode = await readEntryText(r.data!.output as string, "Metadata/plate_1.gcode");
+    expect(gcode).not.toMatch(/leak|X777|^M82|^G10/m);
+    // The pause stays.
+    expect(gcode).toMatch(/^; PAUSE_PRINTING$/m);
+  });
+
+  it("keeps the tree supports of a project from before 2.0", async () => {
+    const table = path.join(t.dir, "table.stl");
+    await writeFile(table, stl([0, 0, 0, 8, 8, 10], [0, 0, 10, 30, 8, 2]));
+    const settings = { enable_support: true, support_type: "tree(auto)", support_style: "tree_slim" };
+    const file = await project("old", await sliced({ file: table, settings }));
+    const model = await readEntryText(file, MODEL);
+    await patchArchive(file, { [MODEL]: model.replace(/BambuStudio-[\d.]+/, "BambuStudio-01.08.04.52") });
+    const r = await c.call("slice_model", { printer: "a1", file });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).not.toMatch(/the project has/);
+    expect(JSON.parse(await readEntryText(r.data!.output as string, SETTINGS))).toMatchObject({
+      enable_support: "1",
+      support_type: "tree(auto)",
+      support_style: "tree_slim",
+    });
+  });
+
   it("slices one plate of a project, and says when copies do not fit", async () => {
     const wide = path.join(t.dir, "wide.stl");
     await writeFile(wide, stl([0, 0, 0, 200, 200, 0.4]));
@@ -316,6 +446,12 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
   });
 
   it("refuses unknown settings and models that do not fit", async () => {
+    const width = await c.call("slice_model", {
+      printer: "a1",
+      file: cube,
+      settings: { outer_wall_line_width: 105 },
+    });
+    expect(width.text).toMatch(/invalid values.*outer_wall_line_width: too large/);
     const bad = await c.call("slice_model", { printer: "a1", file: cube, settings: { wall_loopz: 3 } });
     expect(bad.text).toMatch(/knows no setting "wall_loopz"/);
     const huge = path.join(t.dir, "huge.stl");
