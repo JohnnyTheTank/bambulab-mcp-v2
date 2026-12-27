@@ -336,7 +336,10 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
     });
     const compared = await c.call("slice_model", { printer: "a1", file: unlisted });
     expect(compared.isError, compared.text).toBe(false);
-    expect(compared.data).toMatchObject({ ...own, print_seconds: again.data!.print_seconds });
+    expect(compared.data).toMatchObject(own);
+    // On Linux the time of the same project differs by a second from run to run.
+    const [time, before] = [compared, again].map((r) => r.data!.print_seconds as number);
+    expect(Math.abs(time! - before!)).toBeLessThanOrEqual(2);
     expect(compared.text).toMatch(/names a script/);
     expect(existsSync(marker)).toBe(false);
     // Another printer and nozzle, and a preset of the caller's choice.

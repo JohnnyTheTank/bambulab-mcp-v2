@@ -1,6 +1,6 @@
 # Changelog — bambulab-mcp-v2
 
-## Unreleased
+## 1.4.0 — 2026-12-27
 
 - **Changed:** `slice_model` slices a project saved in Bambu Studio with the project's own filaments, process and changed settings (walls, supports, support material, prime tower, …) and lists them in the result. Before, it took the loaded filament and the standard process and dropped the changes. `process`, `filaments` and `settings` still win; `process`, by name or by layer height, gives the preset without the project's changes. Presets for another printer are replaced by the ones for yours.
 - Files written by Bambu Studio's command line do not say what was changed; they are compared with their presets.
