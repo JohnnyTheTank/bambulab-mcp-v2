@@ -18,13 +18,8 @@ import {
 } from "../../src/studio/locate.js";
 import { decodeXml, exitReason, sliceWarnings } from "../../src/studio/messages.js";
 import { listPresets, PresetLibrary } from "../../src/studio/presets.js";
-import {
-  plateObjects,
-  printDuration,
-  replacePlateType,
-  sameSetting,
-  withPlateType,
-} from "../../src/studio/slicer.js";
+import { ofFilament, oneLine, sameSetting, withoutLayerCode } from "../../src/studio/project-settings.js";
+import { plateObjects, printDuration, replacePlateType, withPlateType } from "../../src/studio/slicer.js";
 import { PNG, projectFile, writePresets } from "../fakes.js";
 
 let dir: string;
@@ -154,6 +149,68 @@ describe("slicer helpers", () => {
     expect(sameSetting("3", 3)).toBe(true);
     expect(sameSetting("25%", "25")).toBe(false);
     expect(sameSetting("outer_only", "no_brim")).toBe(false);
+  });
+  it("finds the values of one filament when some have one per kind of nozzle", () => {
+    const mixed = {
+      filament_settings_id: ["A", "B"],
+      filament_self_index: ["1", "1", "2"],
+      nozzle_temperature: ["220", "225", "248"],
+      filament_type: ["PLA", "PETG"],
+      hot_plate_temp: ["60"],
+    };
+    expect(ofFilament(mixed, "nozzle_temperature", 0)).toEqual(["220", "225"]);
+    expect(ofFilament(mixed, "nozzle_temperature", 1)).toEqual(["248"]);
+    expect(ofFilament(mixed, "filament_type", 1)).toEqual(["PETG"]);
+    expect(ofFilament(mixed, "hot_plate_temp", 1)).toEqual(["60"]);
+    expect(ofFilament(mixed, "filament_type", 2)).toEqual([]);
+  });
+  it("puts text of a file on one line", () => {
+    expect(oneLine("a\n\n b\u2028\u202Ec\t")).toBe("a b c");
+    expect(oneLine("x".repeat(300))).toHaveLength(200 + "… (shortened)".length);
+  });
+  it("takes only filament changes and pauses at a layer from a project", () => {
+    const layer = (rest: string) => `<layer top_z="0.60000002384185791" ${rest}/>`;
+    const file = (...layers: string[]) =>
+      `<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer><plate>${layers.join("\n")}<mode value="SingleExtruder"/></plate></custom_gcodes_per_layer>`;
+    const fine = file(
+      layer('type="2" extruder="2" extra="" gcode="tool_change"'),
+      layer('type="1" extra="" gcode="M400 U1"'),
+      layer('type="0" extra=""'),
+      layer('type="3"'),
+    );
+    expect(withoutLayerCode(fine)).toEqual({ xml: fine, heights: [] });
+    for (const own of [
+      'type="4" extra="M104 S299"',
+      'type="5" extra="M104 S299"',
+      'type="0" extra="M104 S299"',
+      'gcode="M104 S299"',
+      'type="4" type="2" extra="M104 S299"',
+      'type="4" TYPE="2" extra="M104 S299"',
+      'type="4" extra="> type=2"',
+      'type="&#52;" extra="M104 S299"',
+      'type="14" extra="M104 S299"',
+    ])
+      expect(withoutLayerCode(file(layer(own), layer('type="1"')))).toEqual({
+        xml: file("", layer('type="1"')),
+        heights: ["0.6 mm"],
+      });
+    // What Bambu Studio would not write could hide an entry from this check, but not from its parser.
+    for (const odd of [
+      file(layer('type="4" $type="2" extra="M112"')),
+      file(layer(`type='4' extra="M112"`)),
+      file('<layer top_z="1" type="4" extra="M112"></layer>'),
+      file('<!-- <layer type="1" --><layer top_z="1" type="4" extra="M112"/>'),
+      fine.replace("utf-8", "utf-16"),
+      `<!DOCTYPE x [<!ENTITY e "M112">]>${fine}`,
+      new TextDecoder().decode(new Uint8Array([0xff, 0xfe, 0x3c, 0, 0x6c, 0])),
+    ])
+      expect(withoutLayerCode(odd)).toEqual({
+        xml: expect.stringMatching(/<custom_gcodes_per_layer\/>\n$/),
+        heights: [],
+        unreadable: true,
+      });
+    const many = file(...Array.from({ length: 20_000 }, () => layer('type="4" extra="M112"')));
+    expect(withoutLayerCode(many).xml).not.toContain("<layer");
   });
   it("explains exit codes and durations", () => {
     expect(exitReason(-50)).toMatch(/does not fit/);

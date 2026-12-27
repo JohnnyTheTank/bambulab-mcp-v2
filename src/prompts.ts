@@ -37,8 +37,18 @@ export function registerPrompts({ server, config }: ToolEnv) {
       argsSchema: z.object({
         file: z.string().min(1).describe("Absolute path of the model (STL, 3MF, STEP, OBJ)."),
         printer: z.string().optional().describe("Which printer. Default: the one that is free and fits."),
-        filament: z.string().optional().describe('Filament, e.g. "PETG". Default: what is loaded.'),
-        process: z.string().optional().describe('Process preset or layer height, e.g. "0.16".'),
+        filament: z
+          .string()
+          .optional()
+          .describe(
+            'Filament, e.g. "PETG". Default: the filaments of a project saved in Bambu Studio, else what is loaded.',
+          ),
+        process: z
+          .string()
+          .optional()
+          .describe(
+            'Process preset or layer height, e.g. "0.16". Default: the process of a project, else the standard one.',
+          ),
       }),
     },
     ({ file, printer, filament, process }) =>

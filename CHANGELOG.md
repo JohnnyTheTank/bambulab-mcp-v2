@@ -1,5 +1,18 @@
 # Changelog — bambulab-mcp-v2
 
+## Unreleased
+
+- **Changed:** `slice_model` slices a project saved in Bambu Studio with the project's own filaments, process and changed settings (walls, supports, support material, prime tower, …) and lists them in the result. Before, it took the loaded filament and the standard process and dropped the changes. `process`, `filaments` and `settings` still win; `process`, by name or by layer height, gives the preset without the project's changes. Presets for another printer are replaced by the ones for yours.
+- Files written by Bambu Studio's command line do not say what was changed; they are compared with their presets.
+- The result says when none of the loaded spools is of a material the project prints with, and when the filament you named is not the one the project prints with.
+- **Security:** G-code a project inserts at a layer is left out, and the result names the heights. Pauses and filament changes stay. Until now it went into the sliced file without a word. A 3MF that cannot be read for this check is an error.
+- A failed slice names the setting Bambu Studio refused.
+- **Fixed:** settings no preset names (`brim_type`, `thick_bridges`, `seam_gap`, …) came from the project without a word, even when the project did not list them as changed. The same went for some of the printer's (`farthest_point_timelapse`, `use_relative_e_distances`).
+- **Fixed:** projects from before Bambu Studio 2.0 got normal supports instead of tree supports, whatever was asked for: the command line puts old values over the given ones.
+- **Fixed:** a project with several filaments made for a larger bed could not be sliced for a smaller one, because its prime tower stayed outside.
+- **Fixed:** a project for the X2D lost its layout on the X2D.
+- **Fixed:** projects with a post-processing script could not be sliced. The script is left out and never runs.
+
 ## 1.3.0 — 2026-12-22
 
 ### Slicing

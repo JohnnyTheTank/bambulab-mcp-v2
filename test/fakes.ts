@@ -12,7 +12,7 @@ import type { Fan, PrintAction, StartPrintOptions } from "../src/printer/mqtt.js
 import { abortError } from "../src/printer/mqtt.js";
 import type { RawReport } from "../src/printer/status.js";
 import type { PrinterEntry } from "../src/printers.js";
-import { makeArchive } from "../src/studio/archive.js";
+import { makeArchive, readEntryText } from "../src/studio/archive.js";
 import type { StudioLocation } from "../src/studio/locate.js";
 import type { StudioRunner } from "../src/studio/slicer.js";
 
@@ -333,6 +333,7 @@ export function slicedFile(
 export function projectFile(
   plates: { objects: number; bed?: string; hidden?: number }[],
   settings: Record<string, unknown> = {},
+  version = "02.09.02.65",
 ): Uint8Array {
   let id = 0;
   const items: string[] = [];
@@ -348,7 +349,7 @@ export function projectFile(
     return `  <plate>\n    <metadata key="plater_id" value="${i + 1}"/>\n    <metadata key="plater_name" value=""/>\n${type}${instances.join("")}  </plate>\n`;
   });
   return makeArchive({
-    "3D/3dmodel.model": `<model><metadata name="Application">BambuStudio-02.09.02.65</metadata><build>${items.join("")}</build></model>`,
+    "3D/3dmodel.model": `<model><metadata name="Application">BambuStudio-${version}</metadata><build>${items.join("")}</build></model>`,
     "Metadata/model_settings.config": `<?xml version="1.0"?>\n<config>\n${blocks.join("")}</config>\n`,
     "Metadata/project_settings.config": JSON.stringify({ filament_colour: ["#112233"], ...settings }),
   });
@@ -518,13 +519,27 @@ export function fakeStudioLocation(presets: { systemPresets: string; userPresets
 /**
  * Bambu Studio's command line, faked: reads the settings it was given, writes result.json and a
  * sliced .gcode.3mf with project_settings.config (the merged settings, as the real one does),
- * model_settings.config and slice_info.config. `fail` makes it exit like a failed slice.
+ * model_settings.config and slice_info.config. `fail` makes it exit like a failed slice, `prints` names
+ * the filaments the model prints with.
  */
-export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[] } = {}) {
+export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[]; prints?: number[] } = {}) {
   const runs: string[][] = [];
+  /** Runs that only name the settings (--export-settings), as before slicing a project. */
+  const exports: string[][] = [];
+  const projects: Record<string, unknown>[] = [];
   const runner: StudioRunner = async (_bin, args, { cwd }) => {
-    runs.push(args);
     const value = (flag: string) => args[args.indexOf(flag) + 1]!;
+    if (args.includes("--export-settings")) {
+      exports.push(args);
+      await writeFile(path.join(cwd, value("--export-settings")), JSON.stringify(await merged(args)));
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    runs.push(args);
+    // The settings of the project it was given, for copies the server changed.
+    const project = JSON.parse(
+      (await readEntryText(args.at(-1)!, "Metadata/project_settings.config").catch(() => "")) || "{}",
+    );
+    projects.push(project);
     if (opts.fail) {
       await writeFile(
         path.join(cwd, "result.json"),
@@ -532,18 +547,14 @@ export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[] }
       );
       return { code: opts.fail & 0xff, stdout: "", stderr: "[error] slicing failed" };
     }
-    const [machineFile, processFile] = value("--load-settings").split(";");
-    const read = async (f: string) => JSON.parse(await readFile(f!, "utf8"));
-    const [machine, process, ...filaments] = await Promise.all(
-      [machineFile!, processFile!, ...value("--load-filaments").split(";")].map(read),
-    );
-    const settings: Record<string, unknown> = { ...machine, ...process, ...filaments[0] };
-    for (const key of ["filament_settings_id", "filament_colour", "nozzle_temperature"])
-      if (filaments.some((f) => key in f)) settings[key] = filaments.flatMap((f) => f[key] ?? "");
+    const settings = await merged(args, project);
+    const filaments = await loaded(args, "--load-filaments");
     // Every input file prints with the filament named for it; all of them with the first by default.
-    const ids = args.includes("--load-filament-ids")
-      ? [...new Set(value("--load-filament-ids").split(",").map(Number))].sort()
-      : [1];
+    const ids =
+      opts.prints ??
+      (args.includes("--load-filament-ids")
+        ? [...new Set(value("--load-filament-ids").split(",").map(Number))].sort()
+        : [1]);
     const filamentTags = ids
       .map((id) => {
         const f = filaments[id - 1]!;
@@ -566,5 +577,48 @@ export function fakeStudioRunner(opts: { fail?: number; unknownKeys?: string[] }
     );
     return { code: 0, stdout: "ok", stderr: "" };
   };
-  return { runner, runs };
+  return { runner, runs, exports, projects };
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: presets as they are in the files
+const loaded = (args: string[], flag: string): Promise<Record<string, any>[]> =>
+  Promise.all(
+    args[args.indexOf(flag) + 1]!.split(";").map(async (f) => JSON.parse(await readFile(f, "utf8"))),
+  );
+
+/**
+ * What the slicer makes of the presets: its defaults, then the printer, the process, one value per
+ * filament. Like the real one it keeps a project's value for what the presets do not name, except G-code
+ * and the lists of changes.
+ */
+async function merged(
+  args: string[],
+  project: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  const [machine, process] = await loaded(args, "--load-settings");
+  const filaments = await loaded(args, "--load-filaments");
+  const settings: Record<string, unknown> = {
+    thick_bridges: "0",
+    support_filament: "0",
+    before_layer_change_gcode: "",
+    pressure_advance: ["0.02"],
+    outer_wall_line_width: "0.42",
+    farthest_point_timelapse: "0",
+    extruder_offset: ["0x0"],
+    start_end_points: ["30x-3"],
+    flush_multiplier: ["1"],
+    flush_volumes_matrix: filaments.flatMap((_, i) => filaments.map((_, j) => (i === j ? "0" : "280"))),
+    ...Object.fromEntries(
+      Object.entries(project).filter(
+        ([key]) => !/_gcode$|^post_process$|^inherits_group$|^different_settings/.test(key),
+      ),
+    ),
+    ...machine,
+    ...process,
+    ...filaments[0],
+  };
+  const perFilament = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 1);
+  for (const key of new Set(filaments.flatMap(Object.keys)))
+    if (filaments.every((f) => perFilament(f[key]))) settings[key] = filaments.flatMap((f) => f[key] ?? "");
+  return settings;
 }
