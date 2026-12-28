@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
@@ -89,6 +89,46 @@ describe("cli", () => {
     });
     if (process.platform !== "win32") expect((await stat(t.printersFile)).mode & 0o777).toBe(0o600);
     expect(out.join("\n")).toMatch(/a1new answers: state RUNNING, 0.4 mm nozzle/);
+  });
+
+  it("--init keeps strictTls when replacing a configured printer", async () => {
+    t = await testEnv();
+    // A different field may be the reason the user is replacing this entry.
+    await writeFile(t.printersFile, JSON.stringify({ a1: { ...PRINTERS.a1, strictTls: true, plate: "?" } }));
+    const answers = ["a1", "y", "A1", "192.0.2.11", "SER", "CODE", "", ""];
+    const fake = fakePrinters({ a1: IDLE_REPORT });
+    const report = fake.client.report;
+    let verified: boolean | undefined;
+    fake.client.report = async (p, o) => {
+      verified = p.strictTls;
+      return report(p, o);
+    };
+    const code = await runCli(["--init"], {
+      config: t.config,
+      out: () => undefined,
+      ask: async () => answers.shift() ?? "",
+      printers: fake.client,
+    });
+    expect(code).toBe(0);
+    expect(verified).toBe(true);
+    expect(JSON.parse(await readFile(t.printersFile, "utf8")).a1.strictTls).toBe(true);
+  });
+
+  it("--init refuses an invalid strictTls before connecting or saving", async () => {
+    t = await testEnv();
+    const before = JSON.stringify({ a1: { ...PRINTERS.a1, strictTls: "true" } });
+    await writeFile(t.printersFile, before);
+    const answers = ["a1", "y", "A1", "192.0.2.11", "SER", "CODE", "", ""];
+    const out: string[] = [];
+    const code = await runCli(["--init"], {
+      config: t.config,
+      out: (s) => out.push(s),
+      ask: async () => answers.shift() ?? "",
+      printers: fakePrinters({ a1: IDLE_REPORT }).client,
+    });
+    expect(code).toBe(1);
+    expect(out.at(-1)).toMatch(/a1\.strictTls/);
+    expect(await readFile(t.printersFile, "utf8")).toBe(before);
   });
 
   it("--init offers the printers on the network and makes a found one prove itself", async () => {

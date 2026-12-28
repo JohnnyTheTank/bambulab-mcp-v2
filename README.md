@@ -103,6 +103,7 @@ It lists the Bambu printers it hears on your network, so you pick one and enter 
 | `nozzle_mm` | no | Used for slicing only when the printer does not answer; otherwise the printer reports its nozzle |
 | `plate` | no | `Textured PEI Plate` (default), `High Temp Plate`, `Cool Plate`, `Engineering Plate` or `Supertack Plate` |
 | `camera` | no | `auto` (default: by model), `port6000` (A1, P1), `rtsp` (X1, H2, P2), `none` |
+| `strictTls` | no | Set to `true` to check the printer certificate and serial number at the configured address. Defaults to `false`. |
 
 Names use `a-z`, `0-9`, `_` and `-`. Keep the file private (`chmod 600`): it holds the access codes. A file at `~/.config/bambu-status-mcp/printers.json` (the old name of this project) is used when the new one does not exist.
 
@@ -278,7 +279,7 @@ The server talks to your printers on the LAN only, with the same protocols Bambu
 - `upload_file` refuses files for another printer or nozzle. It, `slice_model` and `download_file` replace an existing file only when told to.
 - Learnings (`record_learning`) are notes about slicing. They cannot switch anything on or replace an approval.
 - Access codes stay in the printer list. Results, errors and logs never contain them; RTSP addresses are shown as `bblp:***@`.
-- For the address in your printer list TLS verification is off. Use the server on a network you trust.
+- To verify a saved address, add `"strictTls": true` to that printer in `printers.json`. The server checks the Bambu Lab certificate and serial number on MQTT, FTPS and port 6000 camera connections. For RTSP it checks the printer on port 322 just before FFmpeg opens a separate connection. This check does not verify FFmpeg's connection itself. Use a trusted network.
 - An address the server found on the network is not trusted: anybody there can claim to be your printer. Before the access code is sent, the device has to show a certificate signed by Bambu Lab with your printer's serial number.
 
 Without the switches, the server hands a sliced file over with `open_in_bambu_studio`, and you send it to the printer from Bambu Studio.

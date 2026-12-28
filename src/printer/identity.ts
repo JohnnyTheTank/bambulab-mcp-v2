@@ -3,18 +3,18 @@
  * fake, so an address found that way gets the access code only after the device there has proved,
  * with a certificate signed by Bambu Lab, that it is the printer with this serial number.
  *
- * The address in the user's own printer list is trusted as before (TLS verification off).
+ * A configured address can opt in to the same checks with strictTls.
  */
 import tls, { type ConnectionOptions } from "node:tls";
 import type { PrinterConfig } from "../printers.js";
 import { BAMBU_CA } from "./bambu-ca.js";
 
-/** The device at a found address is not (provably) the printer. The message never holds a secret. */
+/** The device could not prove its identity. The message never holds a secret. */
 export class IdentityError extends Error {
   override name = "IdentityError";
 }
 
-/** TLS options for every connection to a printer: strict for an address that was found, not configured. */
+/** Always strict for discovered addresses, optional for configured ones. */
 export function printerTls(
   printer: Pick<PrinterConfig, "serial" | "strictTls">,
   ca: string[] = BAMBU_CA,
