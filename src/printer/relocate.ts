@@ -1,14 +1,15 @@
 /**
  * Follows a printer to a new address. Routers hand out addresses anew, and the one in the printer
  * list then leads nowhere or to another device. When a printer does not answer, or something there
- * refuses the access code, this listens for the printer's own message (discover.ts), checks that the
- * device at the new address really is the printer (identity.ts) and repeats the call there. The new
- * address is kept until the server ends; the printer list is the user's and is not written.
+ * refuses the access code or cannot prove that it is the printer (strictTls), this listens for the
+ * printer's own message (discover.ts), checks that the device at the new address really is the
+ * printer (identity.ts) and repeats the call there. The new address is kept until the server ends;
+ * the printer list is the user's and is not written.
  */
 import { isAccessError, isUnreachable } from "../errors.js";
 import type { PrinterEntry } from "../printers.js";
 import type { Announcement } from "./discover.js";
-import { IdentityError } from "./identity.js";
+import { IdentityError, isIdentityFailure } from "./identity.js";
 import { ConnectionLostError } from "./mqtt.js";
 
 /** After a search, the same printer is not searched again for this long: one that is off stays quick to report. */
@@ -22,6 +23,8 @@ export interface RelocatorDeps {
 
 const mayHaveMoved = (error: unknown) => {
   if (error instanceof ConnectionLostError) return false;
+  // With strictTls another device at the old address fails here, before it gets the access code.
+  if (isIdentityFailure(error)) return true;
   const message = String((error as Error)?.message ?? error);
   return isUnreachable(message) || isAccessError(message) || /timed? ?out/i.test(message);
 };

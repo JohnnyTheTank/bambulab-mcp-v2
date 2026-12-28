@@ -231,7 +231,15 @@ export function describeInspection(i: Inspection): string {
     if (p.print_time) parts.push(p.print_time);
     if (p.weight_g) parts.push(`${p.weight_g} g`);
     const fil = p.filaments.map((f) =>
-      [f.type, f.color, f.used_g && `${f.used_g} g`].filter(Boolean).join(" "),
+      [
+        f.type,
+        f.color,
+        f.used_g && `${f.used_g} g`,
+        f.extruder_ids?.length &&
+          `(extruder${f.extruder_ids.length > 1 ? "s" : ""} ${f.extruder_ids.join(" and ")})`,
+      ]
+        .filter(Boolean)
+        .join(" "),
     );
     if (fil.length) parts.push(`filament: ${fil.join("; ")}`);
     if (p.objects.length) parts.push(`objects: ${p.objects.join(", ")}`);
