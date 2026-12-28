@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { expandHome, flag, loadConfig, resolvePrintersFile } from "../../src/config.js";
 import { UserError } from "../../src/errors.js";
+import { printerTls } from "../../src/printer/identity.js";
 import {
   cameraProtocol,
   describePrinters,
@@ -95,6 +96,19 @@ describe("printer list", () => {
     expect(describePrinters(list)).toBe(
       '"a1" (A1, 0.4 mm nozzle, AMS lite); "a1mini" (A1 mini); "x1c" (X1C)',
     );
+  });
+
+  it("opts in to TLS verification per printer and rejects non-boolean settings", async () => {
+    const cfg = await write({
+      ...PRINTERS,
+      a1: { ...PRINTERS.a1, strictTls: true },
+      a1mini: { ...PRINTERS.a1mini, strictTls: false },
+    });
+    expect(printerTls(getPrinter(cfg, "a1")).rejectUnauthorized).toBe(true);
+    expect(printerTls(getPrinter(cfg, "a1mini")).rejectUnauthorized).toBe(false);
+    expect(printerTls(getPrinter(cfg, "x1c")).rejectUnauthorized).toBe(false);
+    await write({ a1: { ...PRINTERS.a1, strictTls: "true" } });
+    expect(() => loadPrinters(cfg)).toThrow(/a1\.strictTls/);
   });
 
   it("explains a missing, broken or wrong file", async () => {

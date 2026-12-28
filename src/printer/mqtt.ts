@@ -3,8 +3,7 @@
  * `device/<serial>/report` and its request topic `device/<serial>/request`. Each call connects,
  * does one exchange and disconnects, so nothing stays open between tool calls.
  *
- * TLS verification is off for the address in the printer list (identity.ts). Use this on a network
- * you trust.
+ * Configured addresses opt in to TLS verification with strictTls (identity.ts).
  */
 import mqtt, { type IClientOptions } from "mqtt";
 import type { PrinterConfig } from "../printers.js";

@@ -184,7 +184,7 @@ describe.skipIf(!hasOpenssl)("identity", () => {
     await expect(refused).rejects.not.toBeInstanceOf(IdentityError);
   });
 
-  it("is strict only for an address the server found", () => {
+  it("verifies the printer when strictTls is set", () => {
     expect(printerTls({ serial: "S" })).toEqual({ rejectUnauthorized: false });
     expect(printerTls({ serial: "S", strictTls: true })).toMatchObject({ rejectUnauthorized: true });
   });
@@ -215,7 +215,7 @@ describe("a printer with a new address", () => {
 
   it("is found, used from then on, and followed again", async () => {
     const { s, relocator, call } = setup("192.168.1.77");
-    expect(await call()).toBe("ok");
+    expect(await call({ ...p, strictTls: false })).toBe("ok");
     expect(s.calls).toEqual([
       { host: "192.168.1.50", strict: false },
       { host: "192.168.1.77", strict: true },

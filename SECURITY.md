@@ -37,8 +37,8 @@ In scope:
 Out of scope:
 
 - Vulnerabilities in the printers' firmware, Bambu Studio or ffmpeg — report them to their makers.
-- The printers' LAN protocols themselves: TLS verification is off for the address in the
-  printer list, and one access code opens everything. Anyone on your network with it controls the
+- The printers' LAN protocols themselves. TLS verification defaults to off for a configured
+  address unless you set `strictTls` to `true`. Anyone on your network with the access code controls the
   printer, with or without this server. Use it on a network you trust.
 - What a user allows: with the switches on and tool approval off in the client, the model can act
   on the printer within the limits above.

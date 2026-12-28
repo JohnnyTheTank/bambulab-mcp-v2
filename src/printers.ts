@@ -36,6 +36,8 @@ export const PrinterSchema = z.object({
   nozzle_mm: z.number().positive().optional(),
   plate: z.enum(PLATES).optional(),
   camera: z.enum(CAMERA_MODES).optional(),
+  /** Always forced on for addresses found on the network. */
+  strictTls: z.boolean().optional(),
 });
 
 export const PrinterListSchema = z.record(
@@ -44,8 +46,6 @@ export const PrinterListSchema = z.record(
 );
 
 export type PrinterConfig = z.infer<typeof PrinterSchema> & {
-  /** Set by the server for an address it found itself: the printer must prove who it is (identity.ts). */
-  strictTls?: boolean;
   /** Other ports than the printers use, for a fake one in tests. Never read from the printer list. */
   ports?: { mqtt?: number; camera?: number; ftps?: number };
 };

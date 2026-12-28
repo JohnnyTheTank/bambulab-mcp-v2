@@ -154,6 +154,15 @@ export async function initPrinter(deps: CliDeps): Promise<number> {
     if (plateAnswer && !plate) out(`  Unknown plate "${plateAnswer}", left out.`);
 
     const entry: PrinterConfig = { host, serial, access_code: access, model };
+    // Replacing a printer must keep its identity check, including for the first connection.
+    const previous = existing[name];
+    if (previous && typeof previous === "object" && "strictTls" in previous) {
+      if (typeof previous.strictTls !== "boolean") {
+        out(`Set ${name}.strictTls to true or false in the printer list first.`);
+        return 1;
+      }
+      entry.strictTls = previous.strictTls;
+    }
     if (note) entry.note = note;
     if (plate) entry.plate = plate;
 
