@@ -22,6 +22,7 @@ export interface PlateInfo {
     used_g?: number;
     used_m?: number;
     tray_info_idx?: string;
+    extruder_ids?: number[];
   }[];
   objects: string[];
   warnings: string[];
@@ -63,6 +64,18 @@ const num = (value: unknown) => {
   return Number.isFinite(n) ? n : undefined;
 };
 
+// Studio writes zero-based nozzle groups and one-based extruder IDs in slice_info.config.
+function nozzleGroups(body: string) {
+  const groups = new Map<string, number | undefined>();
+  for (const [tag] of body.matchAll(/<nozzle\b[^>]*>/g)) {
+    const group = attr(tag, "id");
+    if (!group || !/^\d+$/.test(group)) continue;
+    const id = Number(attr(tag, "extruder_id"));
+    groups.set(group, !groups.has(group) && Number.isSafeInteger(id) && id > 0 ? id : undefined);
+  }
+  return groups;
+}
+
 export function parseSliceInfo(xml: string): PlateInfo[] {
   const plates: PlateInfo[] = [];
   for (const [, body] of xml.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
@@ -84,8 +97,13 @@ export function parseSliceInfo(xml: string): PlateInfo[] {
     if (support) plate.support_used = support === "true";
     const outside = xmlAttribute(body!, "outside");
     if (outside === "true") plate.outside = true;
+    const groups = nozzleGroups(body!);
     for (const [tag] of body!.matchAll(/<filament [^>]*\/?>/g)) {
+      const ids = attr(tag, "group_id")
+        ?.split(",")
+        .map((group) => groups.get(group.trim()));
       plate.filaments.push({
+        ...(ids?.every((id) => id !== undefined) ? { extruder_ids: [...new Set(ids)] } : {}),
         id: Number(attr(tag, "id")),
         ...(attr(tag, "type") ? { type: attr(tag, "type") } : {}),
         ...(attr(tag, "color") ? { color: attr(tag, "color") } : {}),
