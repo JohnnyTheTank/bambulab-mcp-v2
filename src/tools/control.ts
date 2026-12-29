@@ -380,7 +380,7 @@ export function registerPrintTools(env: ToolEnv, known: string[]) {
       let report = await fullStateOf(env, name, signal);
       if (MULTI_NOZZLE_MODELS.has(studioModel(entry.model ?? "")) || hotends(report).length > 1)
         throw new UserError(
-          `${name} has several nozzles, and this server cannot tell it which nozzle prints which filament. Open the file with open_in_bambu_studio; the user starts it from there.`,
+          `${name} has several nozzles, and this server cannot tell it which nozzle prints which filament. Open the file with open_in_bambu_studio or open_in_bambu_connect; the user starts it from there.`,
         );
       const refuseWhenBusy = () => {
         if (ACTIVE_STATES.has(String(report.gcode_state)))

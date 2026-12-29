@@ -1,5 +1,9 @@
 # Changelog — bambulab-mcp-v2
 
+## Unreleased
+
+- **New:** `open_in_bambu_connect` opens a sliced `.gcode.3mf` in Bambu Connect (Windows and macOS). You choose printer and filament there and press Send, also with a printer in cloud mode. Contributed by midhunmonachan. ([#15](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/15), for [#11](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/11))
+
 ## 1.5.0 — 2026-12-29
 
 - **New:** `"strictTls": true` for a printer in the printer list checks its Bambu Lab certificate and serial number at the configured address, too, before the access code is sent. Off by default. For RTSP cameras the check runs just before ffmpeg connects and does not cover ffmpeg's own connection. Contributed by HansDaigle. ([#13](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/13))

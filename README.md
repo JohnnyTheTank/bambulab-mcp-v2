@@ -282,7 +282,7 @@ The server talks to your printers on the LAN only, with the same protocols Bambu
 - To verify a saved address, add `"strictTls": true` to that printer in `printers.json`. The server checks the Bambu Lab certificate and serial number on MQTT, FTPS and port 6000 camera connections. For RTSP it checks the printer on port 322 just before FFmpeg opens a separate connection. This check does not verify FFmpeg's connection itself. Use a trusted network.
 - An address the server found on the network is not trusted: anybody there can claim to be your printer. Before the access code is sent, the device has to show a certificate signed by Bambu Lab with your printer's serial number.
 
-Without the switches, the server hands a sliced file over with `open_in_bambu_studio`, and you send it to the printer from Bambu Studio.
+Without the switches, the server hands a sliced file over with `open_in_bambu_studio`, and you send it to the printer from Bambu Studio. On Windows and macOS, `open_in_bambu_connect` hands it to [Bambu Connect](https://wiki.bambulab.com/en/software/bambu-connect) instead, if you have that installed, and you press Send there.
 
 ## Configuration
 
@@ -316,7 +316,7 @@ All optional. Set them in the `env` block of your client's configuration ([`.env
 | `slice_model` | Slices an STL, 3MF, STEP or OBJ with Bambu Studio's command line into a `.gcode.3mf`, for the nozzle the printer reports and (unless told otherwise) its loaded filament, its plate and the standard process; a project saved in Bambu Studio brings its own filaments, process and changed settings. `settings` changes single values, each checked against the result. `filaments`, `more_files` and `assemble` for several materials; `copies`, `scale`, `rotate`, `plate_number` and `arrange` for what is on the plate. An existing file is kept: the default name gets a number, a given `output` needs `overwrite: true`. Returns presets, print time and filament |
 | `list_presets` | Process and filament presets that fit a printer and its nozzle, Bambu Studio's and your own (`[user]`), and the learnings for the printer |
 | `inspect_3mf` | Reads a `.gcode.3mf` or `.3mf`: per plate time, filament (type, colour, grams and one-based `extruder_ids` when the slice lists nozzle groups), objects, warnings; presets and changed settings; `include_preview` adds the thumbnail of the first plate or of `plate_number` |
-| `open_in_bambu_connect` | Opens a sliced 3MF in Bambu Connect on Windows or macOS. Confirm the import and start the print in Connect. |
+| `open_in_bambu_connect` | Opens a sliced `.gcode.3mf` in Bambu Connect (Windows or macOS, installed separately). You confirm the import and start the print in Connect |
 | `open_in_bambu_studio` | Opens a file in Bambu Studio's window, starting it when needed |
 | `record_learning`, `list_learnings`, `forget_learning` | Short lessons from earlier prints ("tall PETG parts need a brim"), per printer and filament. Forgotten ones stay in the file, marked |
 | `control_print` | Pause, resume or stop the running print (`stop` needs `confirm: true`). Needs `BAMBU_ALLOW_CONTROL` |
@@ -371,9 +371,10 @@ What went wrong once should not go wrong again: when you correct the assistant o
 - Fan values may be set again by the print's G-code at the next layer.
 - The RTSP camera (X1, H2, P2) needs ffmpeg and takes a few seconds per picture. RTSP, the H2 series with its two nozzles, AMS humidity, AMS HT and the newest models (H2C, X2D, H3C, P3C) are implemented from the protocol but not tested on hardware; reports are welcome.
 - Printing and control need Developer mode on newer firmware (see [The printer does not answer](#1-add-your-printers)). An A1 without it refused `start_print`; a successful start through this server has not been tested on hardware yet.
-- `start_print` does not start prints on printers with several nozzles (H2D, H2D Pro, H2C, X2D, H3C, P3C): the server does not send which nozzle prints which filament. Slicing for them works; start the print from Bambu Studio.
+- `start_print` does not start prints on printers with several nozzles (H2D, H2D Pro, H2C, X2D, H3C, P3C): the server does not send which nozzle prints which filament. Slicing for them works; start the print from Bambu Studio or Bambu Connect.
 - The printers send files slowly (about 200 KB/s on an A1 mini), so `download_file` needs minutes for a long timelapse, and the check in `start_print` takes a while for a large file that this server did not upload.
 - Slicing is tested on macOS and, with the AppImage, on Linux. On Windows the command line is the same, but not verified; neither are `open_in_bambu_studio` and the default paths on Windows and Linux.
+- `open_in_bambu_connect` was tried by a contributor on Windows with an X2D in cloud mode; which AMS slot and nozzle were used was not checked. On macOS it is tested with a mock only.
 
 ## Development
 
