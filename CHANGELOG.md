@@ -1,6 +1,6 @@
 # Changelog — bambulab-mcp-v2
 
-## Unreleased
+## 1.6.0 — 2026-12-29
 
 - **New:** `open_in_bambu_connect` opens a sliced `.gcode.3mf` in Bambu Connect (Windows and macOS). You choose printer and filament there and press Send, also with a printer in cloud mode. Contributed by midhunmonachan. ([#15](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/15), for [#11](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/11))
 
