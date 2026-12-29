@@ -237,6 +237,33 @@ describe("a printer with a new address", () => {
     expect(relocator.movedTo({ ...p, host: "192.168.1.60" })).toBeUndefined();
   });
 
+  it("is found when another device at its old address fails the certificate check", async () => {
+    for (const refusal of [
+      new IdentityError("the certificate belongs to another device"),
+      Object.assign(new Error("self-signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" }),
+      Object.assign(new Error("unable to verify the first certificate"), {
+        code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+      }),
+    ]) {
+      const { s, relocator } = setup("192.168.1.77");
+      const call = () =>
+        relocator.run({ ...p, strictTls: true }, undefined, async (q) => {
+          s.calls.push({ host: q.host, strict: q.strictTls === true });
+          if (q.host !== s.at) throw refusal;
+          return "ok";
+        });
+      expect(await call()).toBe("ok");
+      expect(s.calls).toEqual([
+        { host: "192.168.1.50", strict: true },
+        { host: "192.168.1.77", strict: true },
+      ]);
+      // Nothing better was heard: the refusal itself is the answer.
+      s.at = undefined;
+      s.now += SEARCH_PAUSE_MS;
+      await expect(call()).rejects.toBe(refusal);
+    }
+  });
+
   it("gets no access code when it cannot prove who it is", async () => {
     const { s, relocator, call } = setup("192.168.1.66", async () => {
       throw new IdentityError("self-signed certificate");
@@ -264,6 +291,7 @@ describe("a printer with a new address", () => {
     for (const error of [
       new ConnectionLostError("the connection broke: read ETIMEDOUT"),
       new Error("550 no"),
+      Object.assign(new Error("550 /certificate.gcode.3mf: no such file"), { code: 550 }),
     ])
       await expect(relocator.run(p, undefined, async () => Promise.reject(error))).rejects.toBe(error);
     expect(s.listened).toBe(0);

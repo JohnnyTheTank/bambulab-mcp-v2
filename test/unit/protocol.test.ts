@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { explainPrinterError } from "../../src/errors.js";
 import { cameraAuth, fetchFramePort6000 } from "../../src/printer/camera.js";
 import { deleteFile, downloadFile, fileInfo, listFiles, uploadFile } from "../../src/printer/ftps.js";
+import { isIdentityFailure } from "../../src/printer/identity.js";
 import {
   CommandRefusedError,
   ConnectionLostError,
@@ -39,6 +40,23 @@ describe.skipIf(!hasOpenssl)("printer protocols", () => {
     await rm(dir, { recursive: true, force: true });
   });
   const wrongCode = (d: FakeDevice) => ({ ...d.printer, access_code: "WRONGCODE" });
+
+  it("sends nothing to a device that fails the certificate check, on any protocol", async () => {
+    const d = await plugIn();
+    const strict = { ...d.printer, strictTls: true };
+    for (const call of [
+      () => fetchReport(strict, T),
+      () => fetchFramePort6000(strict, T),
+      () => listFiles(strict, "/", T),
+    ]) {
+      const error = await call().catch((e) => e);
+      expect(isIdentityFailure(error)).toBe(true);
+      expect(explainPrinterError("fake", strict, "/list.json", error)).toMatch(/access code was not sent/);
+    }
+    expect(d.connections).toBe(0);
+    const wrong = await listFiles(wrongCode(d), "/", T).catch((e) => e);
+    expect(isIdentityFailure(wrong)).toBe(false);
+  });
 
   describe.concurrent("MQTT", () => {
     it("merges partial reports until a full one is there", async () => {

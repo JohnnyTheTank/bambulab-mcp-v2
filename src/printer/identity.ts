@@ -14,6 +14,16 @@ export class IdentityError extends Error {
   override name = "IdentityError";
 }
 
+/**
+ * Did the certificate check of printerTls refuse the device? By the code of the TLS error, not its
+ * text: an answer of the printer can hold any word, e.g. a file name.
+ */
+export function isIdentityFailure(error: unknown): boolean {
+  if (error instanceof IdentityError) return true;
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && /CERT|LEAF_SIGNATURE|INVALID_CA/.test(code);
+}
+
 /** Always strict for discovered addresses, optional for configured ones. */
 export function printerTls(
   printer: Pick<PrinterConfig, "serial" | "strictTls">,

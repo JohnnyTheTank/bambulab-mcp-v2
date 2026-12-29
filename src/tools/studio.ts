@@ -398,7 +398,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     {
       title: "Inspect a 3MF",
       description:
-        "Bambu Studio: reads a .gcode.3mf or .3mf without opening it: per plate the print time, filament (type, colour, grams), objects and slicer warnings; the presets, layer height, infill, walls, supports and the settings changed from the presets. `include_preview` adds the plate thumbnail.",
+        "Bambu Studio: reads a .gcode.3mf or .3mf without opening it: per plate the print time, filament (type, colour, grams, and the extruders that print it when the slice names them), objects and slicer warnings; the presets, layer height, infill, walls, supports and the settings changed from the presets. `include_preview` adds the plate thumbnail.",
       inputSchema: z.object({
         file: localPath(".3mf or .gcode.3mf"),
         include_preview: z

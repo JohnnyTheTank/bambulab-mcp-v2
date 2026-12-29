@@ -1,5 +1,12 @@
 # Changelog — bambulab-mcp-v2
 
+## 1.5.0 — 2026-12-29
+
+- **New:** `"strictTls": true` for a printer in the printer list checks its Bambu Lab certificate and serial number at the configured address, too, before the access code is sent. Off by default. For RTSP cameras the check runs just before ffmpeg connects and does not cover ffmpeg's own connection. Contributed by HansDaigle. ([#13](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/13))
+- **New:** `inspect_3mf` shows which extruders print each filament, when the sliced file names them. Contributed by midhunmonachan. ([#12](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/12))
+- A printer with `strictTls` that got a new address is found again when another device now has the old one. ([#14](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/14))
+- Updated `mqtt` to 5.18.1, which has security fixes of the library.
+
 ## 1.4.1 — 2026-12-27
 
 - **Security:** a project with a very long list of what is inserted at layers got past the check for G-code of its own. Such a list is now left out. ([#6](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/6))

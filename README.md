@@ -113,7 +113,7 @@ Names use `a-z`, `0-9`, `_` and `-`. Keep the file private (`chmod 600`): it hol
 <summary>The printer does not answer</summary>
 
 - The printer and this computer must be on the same network, and the printer awake.
-- A new IP address is not a problem: when a printer does not answer, the server listens up to 6.5 seconds for its announcement and goes on at the new address. `printer_status` and `check_setup` then name the address to enter in the list. This needs incoming UDP on ports 2021 and 1990, which a firewall, a guest network or Docker can block.
+- A new IP address is not a problem: when a printer does not answer, or with `strictTls` another device has its old address, the server listens up to 6.5 seconds for its announcement and goes on at the new address. `printer_status` and `check_setup` then name the address to enter in the list. This needs incoming UDP on ports 2021 and 1990, which a firewall, a guest network or Docker can block.
 - **It answers, but refuses to print, pause or stop:** newer firmware takes commands from other software only with **LAN only mode** and **Developer mode** switched on (Settings → WLAN / Network on the printer). That cuts the printer off from the Bambu cloud and Handy. Without them status, camera and the SD card still work (tested on an A1); start the print from Bambu Studio with `open_in_bambu_studio`. The server reports the refusal.
 - The access code changes when you switch LAN only mode on or off: read it again on the screen.
 - `npx -y bambulab-mcp-v2 --check` tests every printer and says which one fails and why.
