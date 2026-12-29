@@ -24,6 +24,7 @@ const DEFAULT_TOOLS = [
   "slice_model",
   "list_presets",
   "inspect_3mf",
+  "open_in_bambu_connect",
   "open_in_bambu_studio",
   "record_learning",
   "list_learnings",

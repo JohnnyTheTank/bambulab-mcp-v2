@@ -13,7 +13,7 @@ import {
   slicingFacts,
 } from "../printer/status.js";
 import { getPrinter, PLATES, studioModel } from "../printers.js";
-import { OPENABLE, openInBambuStudio } from "../studio/gui.js";
+import { OPENABLE, openInBambuConnect, openInBambuStudio } from "../studio/gui.js";
 import { describeInspection, inspect3mf, type PlateInfo } from "../studio/inspect.js";
 import { listPresets } from "../studio/presets.js";
 import { MAX_COPIES, MAX_FILAMENTS, MODEL_EXTENSIONS, slice } from "../studio/slicer.js";
@@ -431,6 +431,26 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
         message + tail,
         { ...data, ...(thumbnail ? { thumbnail: thumbnail.entry } : {}) },
         images,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "open_in_bambu_connect",
+    {
+      title: "Open in Bambu Connect",
+      description:
+        "Bambu Lab: opens a sliced 3MF for review in Bambu Connect on Windows or macOS. The user confirms the import and starts the print in Connect.",
+      inputSchema: z.object({ file: localPath("file") }),
+      annotations: WRITE,
+    },
+    safe(async ({ file }) => {
+      if (!/\.3mf$/i.test(file) || !(await inspect3mf(file)).sliced)
+        throw new UserError("Choose a sliced 3MF file for Bambu Connect.");
+      await openInBambuConnect(file, env.guiSystem);
+      return result(
+        "Import requested. Check the printer and filament in Bambu Connect before starting the print.",
+        { file },
       );
     }),
   );

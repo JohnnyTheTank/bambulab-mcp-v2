@@ -789,6 +789,38 @@ describe("list_presets, inspect_3mf, open_in_bambu_studio", () => {
     expect(second.text).toMatch(/holds no thumbnail of plate 2/);
   });
 
+  it("requests a Connect import only for a sliced file", async () => {
+    const gui = fakeGui("win32");
+    c = await connect(t, { gui });
+    expect((await c.call("open_in_bambu_connect", { file: model })).isError).toBe(true);
+    expect(gui.ran).toHaveLength(0);
+    const file = path.join(t.dir, "Sam's plate & pins.gcode.3mf");
+    await c.call("slice_model", { printer: "a1", file: model, output: file });
+    const reply = await c.call("open_in_bambu_connect", { file });
+    expect(reply.text).toContain("Import requested");
+    expect(gui.ran).toHaveLength(1);
+    expect(gui.ran[0]?.at(-1)).toContain("&name=Sam%27s%20plate%20%26%20pins&version=1.0.0");
+  });
+
+  it("hands the URL to macOS and reports a missing Connect installation", async () => {
+    const gui = fakeGui("darwin");
+    c = await connect(t, { gui });
+    const file = path.join(t.dir, "draft #1.gcode.3mf");
+    await c.call("slice_model", { printer: "a1", file: model, output: file });
+    const reply = await c.call("open_in_bambu_connect", { file });
+    expect(reply.isError).toBe(false);
+    expect(gui.ran).toEqual([
+      [
+        "open",
+        `bambu-connect://import-file?path=${encodeURIComponent(file)}&name=draft%20%231&version=1.0.0`,
+      ],
+    ]);
+    gui.system.run = async () => ({ code: 1, stdout: "", stderr: "" });
+    const failed = await c.call("open_in_bambu_connect", { file });
+    expect(failed.isError).toBe(true);
+    expect(failed.text).toContain("Check that Bambu Connect is installed");
+  });
+
   it("opens a file in Bambu Studio", async () => {
     const gui = fakeGui("darwin");
     c = await connect(t, { gui, studio: { ...t.studio, appBundle: "/Applications/BambuStudio.app" } });
