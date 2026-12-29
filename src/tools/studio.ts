@@ -343,8 +343,8 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
       if (notes.length) lines.push(`Notes: ${notes.join(" ")}`);
       lines.push(
         config.allowPrint
-          ? "Next: open_in_bambu_studio for the user to check it, or upload_file and start_print once the user agreed."
-          : "Next: open_in_bambu_studio, where the user checks it and sends it to the printer.",
+          ? "Next: open_in_bambu_studio (or open_in_bambu_connect) for the user to check it, or upload_file and start_print once the user agreed."
+          : "Next: open_in_bambu_studio (or open_in_bambu_connect), where the user checks it and sends it to the printer.",
       );
       return result(lines.join("\n"), {
         ...summary,
@@ -440,13 +440,13 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     {
       title: "Open in Bambu Connect",
       description:
-        "Bambu Lab: opens a sliced 3MF for review in Bambu Connect on Windows or macOS. The user confirms the import and starts the print in Connect.",
-      inputSchema: z.object({ file: localPath("file") }),
+        "Bambu Lab: opens a sliced .gcode.3mf (e.g. from slice_model) for review in Bambu Connect on Windows or macOS, where Bambu Connect has to be installed. The user confirms the import and starts the print there.",
+      inputSchema: z.object({ file: localPath(".gcode.3mf") }),
       annotations: WRITE,
     },
     safe(async ({ file }) => {
-      if (!/\.3mf$/i.test(file) || !(await inspect3mf(file)).sliced)
-        throw new UserError("Choose a sliced 3MF file for Bambu Connect.");
+      if (!/\.gcode\.3mf$/i.test(file) || !(await inspect3mf(file)).sliced)
+        throw new UserError("Bambu Connect takes a sliced .gcode.3mf, e.g. from slice_model.");
       await openInBambuConnect(file, env.guiSystem);
       return result(
         "Import requested. Check the printer and filament in Bambu Connect before starting the print.",

@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeArchive, patchArchive, readEntryText } from "../../src/studio/archive.js";
@@ -37,7 +37,7 @@ describe("slice_model", () => {
       print_time: "1 h 21 min",
       filament_g: 22.18,
     });
-    expect(r.text).toMatch(/Next: open_in_bambu_studio/);
+    expect(r.text).toMatch(/Next: open_in_bambu_studio.*open_in_bambu_connect/);
     const args = c.runner.runs[0]!;
     expect(args).toContain("--export-3mf");
     expect(args.at(-1)).toBe(model);
@@ -796,6 +796,13 @@ describe("list_presets, inspect_3mf, open_in_bambu_studio", () => {
     expect(gui.ran).toHaveLength(0);
     const file = path.join(t.dir, "Sam's plate & pins.gcode.3mf");
     await c.call("slice_model", { printer: "a1", file: model, output: file });
+    // Sliced, but not named like a sliced file.
+    const renamed = path.join(t.dir, "renamed.3mf");
+    await copyFile(file, renamed);
+    expect((await c.call("open_in_bambu_connect", { file: renamed })).text).toMatch(
+      /takes a sliced \.gcode\.3mf/,
+    );
+    expect(gui.ran).toHaveLength(0);
     const reply = await c.call("open_in_bambu_connect", { file });
     expect(reply.text).toContain("Import requested");
     expect(gui.ran).toHaveLength(1);

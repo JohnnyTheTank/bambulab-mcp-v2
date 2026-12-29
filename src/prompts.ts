@@ -64,7 +64,7 @@ export function registerPrompts({ server, config }: ToolEnv) {
           "4. inspect_3mf with include_preview to check plate, time, filament and warnings.",
           config.allowPrint
             ? "5. Tell me the result. Only if I say so: upload_file, then start_print with confirm: true."
-            : "5. open_in_bambu_studio so I can check it and send it to the printer, then tell me print time, filament and anything to watch.",
+            : "5. open_in_bambu_studio (or open_in_bambu_connect, if I use Bambu Connect) so I can check it and send it to the printer, then tell me print time, filament and anything to watch.",
         ]),
       ),
   );

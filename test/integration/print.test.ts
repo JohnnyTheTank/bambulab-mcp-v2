@@ -283,7 +283,9 @@ describe("start_print", () => {
     const info = [{ id: 0 }, { id: 1 }];
     c = await connect(t, { reports: { a1: { ...A1_IDLE, device: { extruder: { info } } } } });
     put("a1", slicedFile({ model: "A1", nozzle: 0.4 }));
-    expect((await start("a1", { confirm: true })).text).toMatch(/several nozzles.*open_in_bambu_studio/);
+    expect((await start("a1", { confirm: true })).text).toMatch(
+      /several nozzles.*open_in_bambu_studio or open_in_bambu_connect/,
+    );
   });
 });
 

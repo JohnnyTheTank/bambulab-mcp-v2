@@ -71,7 +71,7 @@ export async function openInBambuStudio(
 }
 
 export async function openInBambuConnect(file: string, sys: GuiSystem = realGuiSystem) {
-  const name = path.basename(file).replace(/(?:\.gcode)?\.3mf$/i, "");
+  const name = path.basename(file).replace(/\.gcode\.3mf$/i, "");
   const url = `bambu-connect://import-file?path=${encodeURIComponent(file)}&name=${encodeURIComponent(name)}&version=1.0.0`;
   if (sys.platform !== "darwin" && sys.platform !== "win32")
     throw new UserError("Bambu Connect requires Windows or macOS.");
