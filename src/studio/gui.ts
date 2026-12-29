@@ -69,3 +69,21 @@ export async function openInBambuStudio(
   if (pid === undefined) throw new UserError(`Bambu Studio could not be started (${location.bin}).`);
   return { how: "started" };
 }
+
+export async function openInBambuConnect(file: string, sys: GuiSystem = realGuiSystem) {
+  const name = path.basename(file).replace(/(?:\.gcode)?\.3mf$/i, "");
+  const url = `bambu-connect://import-file?path=${encodeURIComponent(file)}&name=${encodeURIComponent(name)}&version=1.0.0`;
+  if (sys.platform !== "darwin" && sys.platform !== "win32")
+    throw new UserError("Bambu Connect requires Windows or macOS.");
+  const response =
+    sys.platform === "darwin"
+      ? await sys.run("open", [url])
+      : await sys.run("powershell.exe", [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Start-Process -ErrorAction Stop -FilePath '${url.replaceAll("'", "%27")}'`,
+        ]);
+  if (response.code !== 0)
+    throw new UserError("Could not open the import link. Check that Bambu Connect is installed.");
+}
