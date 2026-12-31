@@ -25,9 +25,9 @@ Environment:
   BAMBU_PRINTERS_FILE       Printer list (default: ~/.config/bambulab-mcp-v2/printers.json)
   BAMBU_STUDIO_PATH         Bambu Studio executable or BambuStudio.app (default: auto-detect)
   BAMBU_FFMPEG_PATH         ffmpeg for the RTSP cameras of X1, H2 and P2 printers (default: ffmpeg)
-  BAMBU_ALLOW_CONTROL       true: pause, resume, stop, speed, fans, deleting files on the SD card
+  BAMBU_ALLOW_CONTROL       true: pause, resume, stop, skip objects, speed, fans, deleting files on the SD card
   BAMBU_ALLOW_PRINT         true: uploading files and starting prints
-  BAMBU_REQUIRE_DIALOG      true: stop, delete and start only after a dialog of the client
+  BAMBU_REQUIRE_DIALOG      true: stop, skip objects, delete and start only after a dialog of the client
 
 See https://github.com/JohnnyTheTank/bambulab-mcp-v2`;
 

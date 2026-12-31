@@ -196,7 +196,7 @@ export async function runSetupCheck(config: Config, deps: SetupDeps = {}): Promi
   data.allow_control = config.allowControl;
   data.allow_print = config.allowPrint;
   lines.push(
-    `Print control: ${config.allowControl ? "on (BAMBU_ALLOW_CONTROL): pause, resume, stop, speed, fans, deleting files" : "off; BAMBU_ALLOW_CONTROL=true allows pause, resume, stop, speed, fans and deleting files"}.`,
+    `Print control: ${config.allowControl ? "on (BAMBU_ALLOW_CONTROL): pause, resume, stop, skipping objects, speed, fans, deleting files" : "off; BAMBU_ALLOW_CONTROL=true allows pause, resume, stop, skipping objects, speed, fans and deleting files"}.`,
   );
   lines.push(
     `Uploading and starting prints: ${config.allowPrint ? "on (BAMBU_ALLOW_PRINT)" : "off; BAMBU_ALLOW_PRINT=true allows upload_file and start_print"}.`,
@@ -204,7 +204,7 @@ export async function runSetupCheck(config: Config, deps: SetupDeps = {}): Promi
   data.require_dialog = config.requireDialog;
   if (config.requireDialog)
     lines.push(
-      "Stopping, deleting and starting need a confirmation dialog of the client (BAMBU_REQUIRE_DIALOG).",
+      "Stopping, skipping objects, deleting and starting need a confirmation dialog of the client (BAMBU_REQUIRE_DIALOG).",
     );
   if (!deps.probe && printers) hints.push("probe_printers: true also checks that every printer answers.");
 
