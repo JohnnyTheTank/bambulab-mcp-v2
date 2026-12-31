@@ -314,6 +314,11 @@ export function controlPrint(printer: PrinterConfig, action: PrintAction, opts: 
   return sendCommand(printer, { print: { command: action, param: "" } }, opts);
 }
 
+/** Skips failed objects in the running print by their identify_id values from slice_info.config. */
+export function skipObjects(printer: PrinterConfig, objectIds: number[], opts: ExchangeOptions) {
+  return sendCommand(printer, { print: { command: "skip_objects", obj_list: objectIds } }, opts);
+}
+
 /** Speed level 1 (silent) to 4 (ludicrous). */
 export function setSpeedLevel(printer: PrinterConfig, level: 1 | 2 | 3 | 4, opts: ExchangeOptions) {
   return sendCommand(printer, { print: { command: "print_speed", param: String(level) } }, opts);

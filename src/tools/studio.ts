@@ -16,7 +16,7 @@ import { getPrinter, PLATES, studioModel } from "../printers.js";
 import { OPENABLE, openInBambuConnect, openInBambuStudio } from "../studio/gui.js";
 import { describeInspection, inspect3mf, type PlateInfo } from "../studio/inspect.js";
 import { listPresets } from "../studio/presets.js";
-import { MAX_COPIES, MAX_FILAMENTS, MODEL_EXTENSIONS, slice } from "../studio/slicer.js";
+import { MAX_COPIES, MAX_FILAMENTS, MODEL_EXTENSIONS, searchSettings, slice } from "../studio/slicer.js";
 import {
   type Image,
   localPath,
@@ -175,6 +175,14 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           .describe(
             'Process or filament settings to change, by Bambu Studio key, e.g. {"sparse_infill_density": "25%", "enable_support": true, "wall_loops": 3, "brim_type": "outer_only", "nozzle_temperature": 215}. With several filaments a filament setting takes a list with one value per filament, e.g. "nozzle_temperature": [220, 245].',
           ),
+        pause_at_layers: z
+          .array(z.number().int().min(2).max(10_000))
+          .min(1)
+          .max(50)
+          .optional()
+          .describe(
+            "Pause the print before these 1-based layer numbers (e.g. [15, 40] to insert magnets or nuts). Uses the printer's standard M400 U1 pause.",
+          ),
         auto_orient: z
           .boolean()
           .optional()
@@ -252,6 +260,7 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
           spools: machine.spools,
           plate: args.plate ?? machine.printer.plate,
           settings: args.settings,
+          pauseAtLayers: args.pause_at_layers,
           autoOrient: args.auto_orient,
           plateNumber: args.plate_number,
           copies: args.copies,
@@ -339,6 +348,8 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
             .map(([k, v]) => `${k}=${v}`)
             .join(", ")}.`,
         );
+      if (summary.pause_at_layers?.length)
+        lines.push(`Pauses: before layer ${summary.pause_at_layers.join(", ")}.`);
       if (summary.warnings?.length) lines.push(`Warnings: ${summary.warnings.join(" ")}`);
       if (notes.length) lines.push(`Notes: ${notes.join(" ")}`);
       lines.push(
@@ -359,14 +370,21 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
     {
       title: "List slicing presets",
       description:
-        "Bambu Studio: the process presets (layer heights) and filament presets that fit a printer and its nozzle, Bambu Studio's own and the user's saved ones ([user]), and the learnings recorded for the printer. Use it to pick `process` and `filament` for slice_model.",
+        "Bambu Studio: the process presets (layer heights) and filament presets that fit a printer and its nozzle, Bambu Studio's own and the user's saved ones ([user]), and the learnings recorded for the printer. Use it to pick `process` and `filament` for slice_model, or pass `settings_filter` to search slicing setting keys and their default values.",
       inputSchema: z.object({
         printer: printerArg(known),
         filter: z
           .string()
           .max(100)
           .optional()
-          .describe('Only names containing this text, e.g. "PETG" or "0.16".'),
+          .describe('Only preset names containing this text, e.g. "PETG" or "0.16".'),
+        settings_filter: z
+          .string()
+          .max(100)
+          .optional()
+          .describe(
+            'Search Bambu Studio slicing setting keys and default values for slice_model `settings`, e.g. "brim", "ironing", "support", "infill".',
+          ),
         nozzle: z
           .number()
           .positive()
@@ -378,18 +396,48 @@ export function registerStudioTools(env: ToolEnv, known: string[]) {
       }),
       annotations: READ,
     },
-    safe(async ({ printer, filter, nozzle }, ctx) => {
-      const presets = await env.presets();
-      const machine = await machineFor(printer, ctx.mcpReq.signal, nozzle);
+    safe(async ({ printer, filter, settings_filter, nozzle }, ctx) => {
+      const [location, presets, machine] = await Promise.all([
+        env.studio(),
+        env.presets(),
+        machineFor(printer, ctx.mcpReq.signal, nozzle),
+      ]);
       const listing = listPresets(presets, machine.model, machine.nozzle, filter);
       const lines = [
         `Presets for ${listing.printer}${filter ? ` matching "${filter}"` : ""}:`,
         `Process (${listing.processes.length}): ${listing.processes.map((p) => `${p.name}${p.user ? " [user]" : ""}${p.name === listing.default_process ? " (default)" : ""}`).join("; ") || "none"}`,
         `Filament (${listing.filaments.length}): ${listing.filaments.map((f) => `${f.family}${f.type ? ` (${f.type})` : ""}${f.user ? " [user]" : ""}`).join("; ") || "none"}`,
       ];
+      let searched:
+        | { total: number; matches: { key: string; kind: "process" | "filament"; default: string }[] }
+        | undefined;
+      if (settings_filter !== undefined) {
+        searched = await searchSettings(
+          settings_filter,
+          { model: machine.model, nozzle: machine.nozzle },
+          {
+            bin: location.bin,
+            version: location.version,
+            presets,
+            timeoutMs: config.sliceTimeoutMs,
+            run: env.runStudio,
+            signal: ctx.mcpReq.signal,
+            cache: env.settingsCache,
+          },
+        );
+        const list = searched.matches.map((m) => `${m.key}=${m.default} [${m.kind}]`).join("; ");
+        const more =
+          searched.total > searched.matches.length
+            ? ` (showing ${searched.matches.length} of ${searched.total}; narrow \`settings_filter\`)`
+            : "";
+        lines.push(`Settings matching "${settings_filter}" (${searched.total})${more}: ${list || "none"}`);
+      }
       const learnings = await learningsFor(env.config, printer);
       if (learnings) lines.push(learnings);
-      return result(lines.join("\n"), { ...listing });
+      return result(lines.join("\n"), {
+        ...listing,
+        ...(searched ? { settings: searched.matches, settings_total: searched.total } : {}),
+      });
     }),
   );
 

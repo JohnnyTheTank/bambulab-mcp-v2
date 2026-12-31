@@ -37,6 +37,8 @@ export type RawReport = Record<string, unknown> & {
     nozzle?: { info?: { id?: number; diameter?: number | string; type?: string }[] };
   };
   gcode_file?: string;
+  /** Object identify_id values already skipped in the running print. */
+  s_obj?: (number | string)[];
 };
 
 export interface Tray {
@@ -374,6 +376,8 @@ export interface StatusSummary {
   notices?: string[];
   light?: string;
   wifi?: string;
+  /** Object identify_id values skipped in the running print. */
+  skipped_objects?: number[];
 }
 
 /** Local time as "2026-12-21 20:15". */
@@ -462,6 +466,10 @@ export function summarizeReport(
   const lamp = chamberLight(r);
   if (lamp) out.light = lamp;
   if (r.wifi_signal) out.wifi = r.wifi_signal;
+  if (active && Array.isArray(r.s_obj)) {
+    const skipped = r.s_obj.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    if (skipped.length > 0) out.skipped_objects = [...new Set(skipped)];
+  }
   return out;
 }
 
@@ -487,6 +495,7 @@ export function statusLine(name: string, s: StatusSummary): string {
         .join(", "),
     );
   if (s.bed_c) parts.push(`bed ${s.bed_c.now}/${s.bed_c.target} °C`);
+  if (s.skipped_objects?.length) parts.push(`skipped objects: ${s.skipped_objects.join(", ")}`);
   if (s.errors?.length) parts.push(`errors: ${s.errors.join(", ")}`);
   if (s.notices?.length) parts.push(`notices, not about the print: ${s.notices.join(", ")}`);
   return parts.join(", ");

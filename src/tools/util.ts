@@ -35,6 +35,8 @@ export interface ToolEnv {
   background: Background;
   /** What the user was last asked to approve, by action; an approval holds only for that (`approval`). */
   asked: Map<string, string>;
+  /** Cached `--export-settings` maps per machine/process/filament for `list_presets` setting search. */
+  settingsCache?: Map<string, Promise<Record<string, unknown>>>;
   /** Starts Bambu Studio's command line; a fake in tests. */
   runStudio?: StudioRunner;
   /** The operating-system side of Bambu Studio's window; a fake in tests. */

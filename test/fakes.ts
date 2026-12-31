@@ -237,6 +237,12 @@ export function fakePrinters(reports: Record<string, RawReport | Error> = {}) {
       record("control", p, action);
       return ok();
     },
+    skipObjects: async (p, objectIds: number[]) => {
+      const report = reportOf(p);
+      record("skipObjects", p, objectIds);
+      reports[p.name] = { ...report, s_obj: objectIds };
+      return ok();
+    },
     speed: async (p, level) => {
       record("speed", p, level);
       return ok();

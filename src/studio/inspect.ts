@@ -25,6 +25,8 @@ export interface PlateInfo {
     extruder_ids?: number[];
   }[];
   objects: string[];
+  /** Per-object identify_id values from slice_info.config, used by skip_objects. */
+  object_ids?: { id: number; name: string; skipped?: boolean }[];
   warnings: string[];
   support_used?: boolean;
   outside?: boolean;
@@ -112,10 +114,17 @@ export function parseSliceInfo(xml: string): PlateInfo[] {
         ...(attr(tag, "tray_info_idx") ? { tray_info_idx: attr(tag, "tray_info_idx") } : {}),
       });
     }
+    const objectIds: NonNullable<PlateInfo["object_ids"]> = [];
     for (const [tag] of body!.matchAll(/<object [^>]*\/?>/g)) {
       const name = attr(tag, "name");
-      if (name && attr(tag, "skipped") !== "true") plate.objects.push(name);
+      const skipped = attr(tag, "skipped") === "true";
+      if (name && !skipped) plate.objects.push(name);
+      const id = num(attr(tag, "identify_id"));
+      if (name && id !== undefined && Number.isInteger(id) && id > 0) {
+        objectIds.push({ id, name, ...(skipped ? { skipped: true } : {}) });
+      }
     }
+    if (objectIds.length) plate.object_ids = objectIds;
     plate.warnings = sliceWarnings(body!);
     plates.push(plate);
   }
@@ -249,7 +258,10 @@ export function describeInspection(i: Inspection): string {
         .join(" "),
     );
     if (fil.length) parts.push(`filament: ${fil.join("; ")}`);
-    if (p.objects.length) parts.push(`objects: ${p.objects.join(", ")}`);
+    const activeObjects = p.object_ids?.filter((o) => !o.skipped);
+    if (activeObjects?.length)
+      parts.push(`objects: ${activeObjects.map((o) => `${o.name} (#${o.id})`).join(", ")}`);
+    else if (p.objects.length) parts.push(`objects: ${p.objects.join(", ")}`);
     if (p.support_used) parts.push("uses supports");
     if (p.outside) parts.push("an object lies outside the plate");
     if (p.warnings.length) parts.push(`warnings: ${p.warnings.join(" ").replace(/\.$/, "")}`);

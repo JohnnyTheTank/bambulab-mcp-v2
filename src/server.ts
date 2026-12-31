@@ -29,8 +29,8 @@ export function instructions(config: Pick<Config, "allowControl" | "allowPrint" 
     ? "a confirmation dialog the user answers (BAMBU_REQUIRE_DIALOG); confirm: true does not replace it"
     : "confirm: true, which you set only after the user agreed to exactly that in this conversation";
   const control = config.allowControl
-    ? `control_print (pause, resume, stop), set_speed, set_fan and delete_file are enabled. Stopping a print and deleting a file need ${approve}.`
-    : "Pausing, stopping, speed, fans and deleting files are not enabled (BAMBU_ALLOW_CONTROL=true enables them): tell the user to do it on the printer or in Bambu Studio / Handy.";
+    ? `control_print (pause, resume, stop), skip_objects, set_speed, set_fan and delete_file are enabled. Stopping a print, skipping objects and deleting a file need ${approve}.`
+    : "Pausing, stopping, skipping objects, speed, fans and deleting files are not enabled (BAMBU_ALLOW_CONTROL=true enables them): tell the user to do it on the printer or in Bambu Studio / Handy.";
   const print = config.allowPrint
     ? `upload_file and start_print are enabled. start_print makes the printer move and heat. Call it without confirm first: it checks the file against the printer and says what would be printed from which slots. Tell the user that and ask whether the plate is clear. Starting needs ${approve}. overwrite: true and accept_filament_mismatch: true also only when the user wants that.`
     : "Uploading and starting prints is not enabled (BAMBU_ALLOW_PRINT=true enables it): hand the sliced file over with open_in_bambu_studio (or open_in_bambu_connect, when the user has Bambu Connect), from where the user sends it.";
@@ -91,6 +91,7 @@ export function createServer({
     printers: printers ?? realPrinterClient(config),
     background,
     asked: new Map(),
+    settingsCache: new Map(),
     runStudio,
     guiSystem,
     studio: () => {

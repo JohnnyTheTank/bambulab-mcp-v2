@@ -12,6 +12,7 @@ import {
   ConnectionLostError,
   fetchReport,
   setLight,
+  skipObjects,
   startPrint,
   watchReports,
 } from "../../src/printer/mqtt.js";
@@ -131,6 +132,9 @@ describe.skipIf(!hasOpenssl)("printer protocols", () => {
         T,
       );
       await expect(start).rejects.toThrow(CommandRefusedError);
+      d.onRequest = (m, send) => send({ print: { ...m.print, result: "success" } });
+      expect(await skipObjects(d.printer, [8, 12], T)).toEqual({ confirmed: true });
+      expect(d.requests.at(-1)!.print).toMatchObject({ command: "skip_objects", obj_list: [8, 12] });
     });
 
     it("goes on watching after the connection broke", async () => {

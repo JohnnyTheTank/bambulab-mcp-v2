@@ -21,6 +21,7 @@ import { decodeXml, exitReason, sliceWarnings } from "./messages.js";
 import { METADATA_KEYS, type PresetLibrary } from "./presets.js";
 import {
   compareWithPresets,
+  editableSettingKind,
   flushing,
   type OwnSettings,
   objectSettings,
@@ -162,6 +163,8 @@ export interface SliceJob {
   plate?: string;
   /** Process or filament settings to change. */
   settings?: Record<string, SettingInput>;
+  /** 1-based layer numbers to pause before printing (M400 U1 via layer_change_gcode). */
+  pauseAtLayers?: number[];
   autoOrient?: boolean;
   /** Slice only this plate of a Bambu Studio project. */
   plateNumber?: number;
@@ -193,6 +196,8 @@ export interface SliceSummary {
   /** Settings taken over from the project, as far as they differ from the presets. */
   project_settings?: Record<string, string>;
   changed_settings?: Record<string, string>;
+  /** 1-based layer numbers with an inserted pause before the layer begins. */
+  pause_at_layers?: number[];
   print_time?: string;
   print_seconds?: number;
   filament_g?: number;
@@ -768,6 +773,17 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
     expected.push({ key, wanted: changed[key], filament: 0 });
   }
 
+  const pauseLayers = [...new Set(job.pauseAtLayers ?? [])].sort((a, b) => a - b);
+  if (pauseLayers.some((n) => !Number.isInteger(n) || n < 2))
+    throw new UserError("`pause_at_layers` needs whole layer numbers of 2 or higher.");
+  if (pauseLayers.length) {
+    // Bambu Studio's layer_num template variable is 0-based; layer_num == N - 1 fires before 1-based layer N.
+    const pauseGcode = String(machineConfig.machine_pause_gcode || "M400 U1").trim() || "M400 U1";
+    const cond = pauseLayers.map((n) => `layer_num == ${n - 1}`).join(" || ");
+    const existing = String(machineConfig.layer_change_gcode ?? "");
+    machineConfig.layer_change_gcode = `${existing}\n{if ${cond}}\n; pause before layer {layer_num+1}\n${pauseGcode}\n{endif}\n`;
+  }
+
   if (own) {
     const single = objectSettings(lib, await readEntryText(job.file, MODEL_SETTINGS));
     const wins = [...single].filter(([key, values]) =>
@@ -964,8 +980,11 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       );
     }
 
-    const entries = await readArchive(sliced, (n) =>
-      [PROJECT_SETTINGS, MODEL_SETTINGS, SLICE_INFO].includes(n),
+    const entries = await readArchive(
+      sliced,
+      (n) =>
+        [PROJECT_SETTINGS, MODEL_SETTINGS, SLICE_INFO].includes(n) ||
+        (pauseLayers.length > 0 && /^Metadata\/plate_\d+\.gcode$/.test(n)),
     );
     const decoder = new TextDecoder();
     const entryText = (name: string) => (entries[name] ? decoder.decode(entries[name]) : "");
@@ -1078,6 +1097,25 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
       summary.from_project = true;
     if (Object.keys(fromProject).length > 0) summary.project_settings = fromProject;
     if (Object.keys(changed).length > 0) summary.changed_settings = changed;
+    if (pauseLayers.length > 0) {
+      summary.pause_at_layers = pauseLayers;
+      const gcodeNames = Object.keys(entries).filter((n) => /^Metadata\/plate_\d+\.gcode$/.test(n));
+      let maxLayers = 0;
+      for (const name of gcodeNames) {
+        const text = entryText(name);
+        const match =
+          /;\s*total layer number:\s*(\d+)/i.exec(text) ??
+          /;\s*layer num\/total_layer_count:\s*\d+\/(\d+)/i.exec(text);
+        if (match) maxLayers = Math.max(maxLayers, Number(match[1]));
+      }
+      if (maxLayers > 0) {
+        const unreachable = pauseLayers.filter((n) => n > maxLayers);
+        if (unreachable.length)
+          notes.push(
+            `Pause at layer ${unreachable.join(", ")} will not trigger: the print has only ${maxLayers} layer${maxLayers === 1 ? "" : "s"}.`,
+          );
+      }
+    }
     const seconds = Number(xmlAttribute(info, "prediction"));
     const time = printDuration(seconds);
     if (time) {
@@ -1112,6 +1150,77 @@ export async function slice(job: SliceJob, deps: SliceDeps): Promise<SliceSummar
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+}
+
+export interface SettingMatch {
+  key: string;
+  kind: "process" | "filament";
+  default: string;
+}
+
+const MAX_SETTING_MATCHES = 40;
+
+/**
+ * Searches Bambu Studio's editable process and filament settings for a printer and nozzle. Uses
+ * `--export-settings` (cached when `cache` is provided) so settings absent from the preset files
+ * are found too; falls back to the flattened presets if exporting fails.
+ */
+export async function searchSettings(
+  query: string,
+  target: { model: string; nozzle: number },
+  deps: SliceDeps & { cache?: Map<string, Promise<Settings>> },
+): Promise<{ total: number; matches: SettingMatch[] }> {
+  const { presets: lib } = deps;
+  const machineName = lib.machinePreset(target.model, target.nozzle);
+  const machine = lib.flatten(machineName);
+  const processName = lib.processPreset(undefined, machineName, machine);
+  const filamentName = lib.filamentPreset(undefined, undefined, machineName, machine).name;
+  const cacheKey = `${deps.bin}\0${machineName}\0${processName}\0${filamentName}`;
+
+  const load = async (): Promise<Settings> => {
+    try {
+      const configs = presetConfigs(lib, {
+        machine: machineName,
+        process: processName,
+        filaments: [filamentName],
+      });
+      return await allSettings(configs, deps);
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") throw e;
+      return { ...lib.flatten(processName), ...lib.flatten(filamentName) };
+    }
+  };
+  let all: Settings;
+  if (deps.cache) {
+    let pending = deps.cache.get(cacheKey);
+    if (!pending) {
+      pending = load();
+      deps.cache.set(cacheKey, pending);
+      pending.catch(() => deps.cache?.delete(cacheKey));
+    }
+    all = await pending;
+  } else {
+    all = await load();
+  }
+
+  const terms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const found: SettingMatch[] = [];
+  for (const key of Object.keys(all).sort()) {
+    const lower = key.toLowerCase();
+    if (terms.length && !terms.every((t) => lower.includes(t))) continue;
+    const value = all[key];
+    const kind = editableSettingKind(lib, key, value);
+    if (!kind) continue;
+    const shown = Array.isArray(value)
+      ? oneLine([...new Set(value.map(String))].join(", "), 80)
+      : oneLine(String(value ?? ""), 80);
+    found.push({ key, kind, default: shown });
+  }
+  return { total: found.length, matches: found.slice(0, MAX_SETTING_MATCHES) };
 }
 
 export type { Plate };

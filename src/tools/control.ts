@@ -152,6 +152,68 @@ export function registerControlTools(env: ToolEnv, known: string[]) {
   );
 
   server.registerTool(
+    "skip_objects",
+    {
+      title: "Skip objects in a running print",
+      description:
+        "Bambu Lab: skips one or more objects in the running print by their numeric identify_id (from inspect_3mf), so the remaining objects on the plate can finish. Skipping cannot be undone during the print, so it needs confirm: true after the user agreed.",
+      inputSchema: z.object({
+        printer: printerArg(known),
+        object_ids: z
+          .array(z.number().int().positive())
+          .min(1)
+          .max(64)
+          .describe("Object identify_id values to skip (inspect_3mf lists them per plate)."),
+        confirm: confirmArg,
+      }),
+      annotations: DESTRUCTIVE,
+    },
+    safe(async ({ printer, object_ids, confirm }, ctx) => {
+      const signal = ctx.mcpReq.signal;
+      const report = await fullStateOf(env, printer, signal);
+      const state = String(report.gcode_state ?? "UNKNOWN");
+      if (!ACTIVE_STATES.has(state)) throw new UserError(`${printer} is not printing (state ${state}).`);
+      const already = Array.isArray(report.s_obj)
+        ? report.s_obj.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+        : [];
+      const alreadySet = new Set(already);
+      const requested = [...new Set(object_ids)];
+      const fresh = requested.filter((id) => !alreadySet.has(id));
+      if (!fresh.length)
+        throw new UserError(
+          `Object${requested.length > 1 ? "s" : ""} ${requested.join(", ")} ${requested.length > 1 ? "are" : "is"} already skipped on ${printer}.`,
+        );
+      const combined = [...new Set([...already, ...fresh])];
+      const job = String(report.subtask_name || "unknown");
+      const open = approval(
+        env,
+        ctx,
+        confirm,
+        `Skipping object${fresh.length > 1 ? "s" : ""} on ${printer}`,
+        [
+          `Job: ${job}. Object ID${fresh.length > 1 ? "s" : ""}: ${fresh.join(", ")}.${already.length ? ` Already skipped: ${already.join(", ")}.` : ""} Skipped objects cannot be resumed in this print.`,
+        ],
+        `${job}:${combined.join(",")}`,
+      );
+      if (open) return open;
+      const { value } = await onPrinter(env, printer, (p) =>
+        env.printers.skipObjects(p, combined, { signal }),
+      );
+      return result(
+        value.confirmed
+          ? `${printer}: skipped object${fresh.length > 1 ? "s" : ""} ${fresh.join(", ")} in "${job}".`
+          : unconfirmed(printer, `skip objects ${fresh.join(", ")}`),
+        {
+          printer,
+          skipped: fresh,
+          all_skipped: combined,
+          confirmed: value.confirmed,
+        },
+      );
+    }),
+  );
+
+  server.registerTool(
     "set_speed",
     {
       title: "Set the print speed",

@@ -25,6 +25,7 @@ import {
   setFan,
   setLight,
   setSpeedLevel,
+  skipObjects,
   startPrint,
   type WatchOptions,
   watchReports,
@@ -52,6 +53,7 @@ export interface PrinterClient {
   watch(p: PrinterEntry, onReport: (report: RawReport) => boolean, o: WatchOptions): Promise<void>;
   setLight(p: PrinterEntry, on: boolean, o?: CallOptions): Promise<{ confirmed: boolean }>;
   control(p: PrinterEntry, action: PrintAction, o?: CallOptions): Promise<{ confirmed: boolean }>;
+  skipObjects(p: PrinterEntry, objectIds: number[], o?: CallOptions): Promise<{ confirmed: boolean }>;
   speed(p: PrinterEntry, level: 1 | 2 | 3 | 4, o?: CallOptions): Promise<{ confirmed: boolean }>;
   fan(p: PrinterEntry, fan: Fan, percent: number, o?: CallOptions): Promise<{ confirmed: boolean }>;
   startPrint(p: PrinterEntry, opts: StartPrintOptions, o?: CallOptions): Promise<{ confirmed: boolean }>;
@@ -93,6 +95,7 @@ export function realPrinterClient(config: Config): PrinterClient {
     watch: (p, onReport, o) => at(p, o, (q) => watchReports(q, onReport, o)),
     setLight: (p, on, o) => at(p, o, (q) => setLight(q, on, mqtt(o))),
     control: (p, action, o) => at(p, o, (q) => controlPrint(q, action, mqtt(o))),
+    skipObjects: (p, objectIds, o) => at(p, o, (q) => skipObjects(q, objectIds, mqtt(o))),
     speed: (p, level, o) => at(p, o, (q) => setSpeedLevel(q, level, mqtt(o))),
     fan: (p, fan, percent, o) => at(p, o, (q) => setFan(q, fan, percent, mqtt(o))),
     startPrint: (p, opts, o) => at(p, o, (q) => startPrint(q, opts, mqtt(o))),
