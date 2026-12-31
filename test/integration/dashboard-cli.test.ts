@@ -26,6 +26,16 @@ describe("dashboard", () => {
     const r = await c.call("show_dashboard");
     expect(r.text).toMatch(/^Printer dashboard opened\.\na1: RUNNING/);
     expect((r.data!.printers as unknown[]).length).toBe(3);
+    expect(r.data!.allow_control).toBeUndefined();
+    await c.close();
+    await t.cleanup();
+
+    t = await testEnv({ env: { BAMBU_ALLOW_CONTROL: "true" } });
+    c = await connect(t, { apps: true });
+    const withControl = await c.call("show_dashboard");
+    expect(withControl.data!.allow_control).toBe(true);
+    const statusWithControl = await c.call("printer_status", { printer: "a1" });
+    expect(statusWithControl.data!.allow_control).toBe(true);
   });
 
   it("serves one self-contained page", async () => {

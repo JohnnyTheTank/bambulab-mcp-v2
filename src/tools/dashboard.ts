@@ -59,6 +59,7 @@ export function registerDashboardTools(env: ToolEnv, known: string[]) {
       return result(`Printer dashboard opened.\n${statusText(states)}`, {
         printers: states,
         dashboard: true,
+        ...(env.config.allowControl ? { allow_control: true } : {}),
       });
     }),
   );

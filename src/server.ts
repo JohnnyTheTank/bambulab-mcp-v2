@@ -85,10 +85,11 @@ export function createServer({
   let located: Promise<StudioLocation> | undefined;
   let library: { dir: string; lib: PresetLibrary } | undefined;
   let hms: { dir: string; texts: HmsTexts } | undefined;
+  const client = printers ?? realPrinterClient(config);
   const env: ToolEnv = {
     server,
     config,
-    printers: printers ?? realPrinterClient(config),
+    printers: client,
     background,
     asked: new Map(),
     settingsCache: new Map(),
@@ -146,5 +147,10 @@ export function createServer({
   if (config.allowPrint) registerPrintTools(env, known);
   registerResources(env);
   registerPrompts(env);
+  const prevClose = server.server.onclose;
+  server.server.onclose = () => {
+    prevClose?.();
+    client.close?.();
+  };
   return server;
 }

@@ -190,7 +190,10 @@ export function registerPrinterTools(env: ToolEnv, known: string[]) {
     safe(async ({ printer, full }, ctx) => {
       const states = await collectStatus(env, printer, { full, signal: ctx.mcpReq.signal });
       const failed = states.filter((s) => "error" in s);
-      const r = result(statusText(states), { printers: states });
+      const r = result(statusText(states), {
+        printers: states,
+        ...(env.config.allowControl ? { allow_control: true } : {}),
+      });
       return failed.length === states.length ? { ...r, isError: true } : r;
     }),
   );

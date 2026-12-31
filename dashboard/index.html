@@ -42,12 +42,14 @@
   .top h1 { flex: 1; margin: 0; font-size: 14px; font-weight: var(--font-weight-semibold, 600); }
   .top .when { color: var(--faint); font-variant-numeric: tabular-nums; }
   label.auto { display: flex; align-items: center; gap: 4px; color: var(--sub); cursor: pointer; }
-  button {
+  button, select {
     font: 12px var(--font); padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line);
     background: var(--card); color: var(--ink); cursor: pointer;
   }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button:hover:not(:disabled) { border-color: var(--sub); }
+  button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+  button:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--sub); }
+  .wiki-btn { font-size: 11px; padding: 1px 6px; margin-left: 4px; vertical-align: baseline; }
+  .err-line + .err-line { margin-top: 4px; }
   .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
   .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .head { display: flex; align-items: baseline; gap: 8px; }

@@ -45,6 +45,7 @@ interface Status {
   errors?: string[];
   notices?: string[];
   light?: string;
+  skipped_objects?: number[];
 }
 interface PrinterState {
   name: string;
@@ -68,6 +69,7 @@ const autoBox = $<HTMLInputElement>("auto");
 const app = new App({ name: "Bambu Lab dashboard", version: "1.0.0" }, {});
 let only: string | undefined;
 let states: PrinterState[] = [];
+let allowControl = false;
 const pictures = new Map<string, { src: string; at: string }>();
 const busy = new Set<string>();
 let refreshing = false;
@@ -219,7 +221,27 @@ function card(s: PrinterState): HTMLElement {
       );
       c.append(el("div", "ams", units.join("\n")));
     }
-    if (st.errors?.length) c.append(el("div", "errors", st.errors.join("\n")));
+    if (st.skipped_objects?.length)
+      c.append(el("div", "meta", `Skipped objects: ${st.skipped_objects.join(", ")}`));
+    if (st.errors?.length) {
+      const box = el("div", "errors");
+      for (const err of st.errors) {
+        const line = el("div", "err-line", err);
+        const hms = /\bHMS\s+([0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4})\b/i.exec(err)?.[1];
+        if (hms) {
+          const code = hms.replaceAll("-", "_").toUpperCase();
+          const link = el("button", "wiki-btn", "Wiki ↗");
+          link.type = "button";
+          link.onclick = () =>
+            void app
+              .openLink({ url: `https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/${code}` })
+              .catch(() => undefined);
+          line.append(document.createTextNode(" "), link);
+        }
+        box.append(line);
+      }
+      c.append(box);
+    }
     if (st.notices?.length) c.append(el("div", "note", st.notices.join("\n")));
     if (st.note) c.append(el("div", "note", st.note));
   }
@@ -251,6 +273,27 @@ function card(s: PrinterState): HTMLElement {
     light.disabled = busy.has(`${s.name}:light`);
     light.onclick = () => void setLight(s.name, !lightOn);
     actions.append(light);
+
+    const active = ["RUNNING", "PREPARE", "SLICING", "PAUSE"].includes(s.status?.state ?? "");
+    if (allowControl && active) {
+      const paused = s.status?.state === "PAUSE";
+      const ctrl = el("button", undefined, paused ? "Resume" : "Pause");
+      ctrl.disabled = busy.has(`${s.name}:ctrl`);
+      ctrl.onclick = () => void controlPrint(s.name, paused ? "resume" : "pause");
+      actions.append(ctrl);
+
+      const speed = el("select");
+      speed.setAttribute("aria-label", `Print speed of ${s.name}`);
+      for (const lvl of ["silent", "standard", "sport", "ludicrous"] as const) {
+        const opt = el("option", undefined, lvl);
+        opt.value = lvl;
+        if ((s.status?.speed ?? "standard") === lvl) opt.selected = true;
+        speed.append(opt);
+      }
+      speed.disabled = busy.has(`${s.name}:speed`);
+      speed.onchange = () => void setSpeed(s.name, speed.value);
+      actions.append(speed);
+    }
     c.append(actions);
   }
   return c;
@@ -276,8 +319,9 @@ const textOf = (r: ToolResult) =>
     .join("\n");
 
 function accept(r: ToolResult): boolean {
-  const data = r.structuredContent as { printers?: PrinterState[] } | undefined;
+  const data = r.structuredContent as { printers?: PrinterState[]; allow_control?: boolean } | undefined;
   if (data?.printers) {
+    if (typeof data.allow_control === "boolean") allowControl = data.allow_control;
     const fresh = new Map(data.printers.map((p) => [p.name, p]));
     states =
       only || states.length === 0 || data.printers.length > 1
@@ -353,6 +397,42 @@ async function setLight(name: string, on: boolean) {
     showMessage(`Light failed: ${(e as Error).message}`, true);
   } finally {
     busy.delete(`${name}:light`);
+    render();
+  }
+}
+
+async function controlPrint(name: string, action: "pause" | "resume") {
+  busy.add(`${name}:ctrl`);
+  render();
+  try {
+    const r = await app.callServerTool({ name: "control_print", arguments: { printer: name, action } });
+    if (r.isError) showMessage(textOf(r), true);
+    else {
+      const s = states.find((x) => x.name === name);
+      if (s?.status) s.status.state = action === "pause" ? "PAUSE" : "RUNNING";
+    }
+  } catch (e) {
+    showMessage(`Control failed: ${(e as Error).message}`, true);
+  } finally {
+    busy.delete(`${name}:ctrl`);
+    render();
+  }
+}
+
+async function setSpeed(name: string, level: string) {
+  busy.add(`${name}:speed`);
+  render();
+  try {
+    const r = await app.callServerTool({ name: "set_speed", arguments: { printer: name, level } });
+    if (r.isError) showMessage(textOf(r), true);
+    else {
+      const s = states.find((x) => x.name === name);
+      if (s?.status) s.status.speed = level;
+    }
+  } catch (e) {
+    showMessage(`Speed failed: ${(e as Error).message}`, true);
+  } finally {
+    busy.delete(`${name}:speed`);
     render();
   }
 }

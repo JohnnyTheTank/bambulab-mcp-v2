@@ -11,6 +11,7 @@ import {
   CommandRefusedError,
   ConnectionLostError,
   fetchReport,
+  MqttPool,
   setLight,
   skipObjects,
   startPrint,
@@ -179,6 +180,48 @@ describe.skipIf(!hasOpenssl)("printer protocols", () => {
       d.onRequest = () => stop.abort();
       const watching = watchReports(d.printer, () => false, { timeoutMs: 20_000, signal: stop.signal });
       await expect(watching).rejects.toThrow(/cancelled/);
+    });
+
+    it("MqttPool reuses one TLS+MQTT session across calls, evicts on idle/disconnect/credential change", async () => {
+      const d = await plugIn();
+      const pool = new MqttPool(300);
+      try {
+        d.onRequest = (m, send) => {
+          if (isPushall(m)) send({ print: fullReport({ mc_percent: 42 }) });
+          else if (m.system) send({ system: { ...m.system, result: "success" } });
+          else if (m.print) send({ print: { ...m.print, result: "success" } });
+        };
+        // Sequential and concurrent calls share a single connection.
+        const [r1, light] = await Promise.all([
+          pool.fetchReport(d.printer, T),
+          pool.setLight(d.printer, true, T),
+        ]);
+        expect(r1.partial).toBe(false);
+        expect(light).toEqual({ confirmed: true });
+        expect(await pool.skipObjects(d.printer, [8], T)).toEqual({ confirmed: true });
+        expect(d.connections).toBe(1);
+
+        // Changing access_code or strictTls never reuses the warm session.
+        await expect(pool.fetchReport(wrongCode(d), T)).rejects.toThrow();
+        expect(d.connections).toBe(2);
+
+        // Wait past idleMs -> session closes, next call opens a new connection.
+        await pool.fetchReport(d.printer, T);
+        const beforeIdle = d.connections;
+        await new Promise((r) => setTimeout(r, 450));
+        await pool.fetchReport(d.printer, T);
+        expect(d.connections).toBe(beforeIdle + 1);
+
+        // Socket drop mid-command rejects with ConnectionLostError and evicts the dead session.
+        d.onRequest = (_m, _send, socket) => socket.destroy();
+        await expect(pool.setLight(d.printer, false, T)).rejects.toThrow(ConnectionLostError);
+        d.onRequest = (m, send) => {
+          if (isPushall(m)) send({ print: fullReport({ mc_percent: 55 }) });
+        };
+        expect((await pool.fetchReport(d.printer, T)).report.mc_percent).toBe(55);
+      } finally {
+        pool.close();
+      }
     });
   });
 
