@@ -321,6 +321,30 @@ describe("archive and inspect", () => {
     expect(parseModelObjects("<model/>")).toEqual([]);
   });
 
+  it("collects changed settings across all filaments in a multi-filament 3MF", async () => {
+    const file = path.join(dir, "multi.gcode.3mf");
+    await writeFile(
+      file,
+      makeArchive({
+        "Metadata/project_settings.config": JSON.stringify({
+          filament_settings_id: ["PLA", "PETG", "Support"],
+          different_settings_to_system: [
+            "wall_loops;brim_type",
+            "nozzle_temperature",
+            "fan_min_speed;nozzle_temperature",
+            "hot_plate_temp",
+            "machine_setting_ignored",
+          ],
+        }),
+      }),
+    );
+    const info = await inspect3mf(file);
+    expect(info.changed_settings).toEqual({
+      process: ["wall_loops", "brim_type"],
+      filament: ["nozzle_temperature", "fan_min_speed", "hot_plate_temp"],
+    });
+  });
+
   it("refuses what it cannot read", async () => {
     await expect(inspect3mf("relative.3mf")).rejects.toThrow(/absolute/);
     await expect(inspect3mf(path.join(dir, "none.3mf"))).rejects.toThrow(/no file/);

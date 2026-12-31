@@ -38,6 +38,7 @@ interface Status {
   bed_c?: { now: number; target: number };
   chamber_c?: number;
   nozzle?: string;
+  fans_percent?: { part?: number; aux?: number; chamber?: number };
   filaments?: Filament[];
   ams?: { unit: string; humidity_percent?: number; humidity_level?: number; temp_c?: number }[];
   nozzles?: { side: string; temp_c?: { now: number; target: number } }[];
@@ -50,6 +51,7 @@ interface PrinterState {
   model?: string;
   note?: string;
   camera: string;
+  moved_to?: string;
   status?: Status;
   error?: string;
 }
@@ -68,6 +70,7 @@ let only: string | undefined;
 let states: PrinterState[] = [];
 const pictures = new Map<string, { src: string; at: string }>();
 const busy = new Set<string>();
+let refreshing = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -166,6 +169,23 @@ function card(s: PrinterState): HTMLElement {
         : null,
     );
     if (temps.childNodes.length) c.append(temps);
+    const metaParts: string[] = [];
+    if (st.nozzle) metaParts.push(`Nozzle ${st.nozzle}`);
+    if (st.speed && st.speed !== "standard") metaParts.push(`speed ${st.speed}`);
+    if (st.fans_percent) {
+      const fans = (
+        [
+          ["part", st.fans_percent.part],
+          ["aux", st.fans_percent.aux],
+          ["chamber", st.fans_percent.chamber],
+        ] as const
+      )
+        .filter(([, v]) => v !== undefined && v > 0)
+        .map(([k, v]) => `${k} ${v} %`);
+      if (fans.length) metaParts.push(`fans ${fans.join(", ")}`);
+    }
+    if (metaParts.length) c.append(el("div", "meta", metaParts.join(" · ")));
+    if (s.moved_to) c.append(el("div", "note", `Found at ${s.moved_to} (update host in printers.json)`));
     if (st.filaments?.length) {
       const spools = el("div", "spools");
       for (const f of st.filaments) {
@@ -214,13 +234,19 @@ function card(s: PrinterState): HTMLElement {
 
   if (!s.error) {
     const actions = el("div", "actions");
+    const lightOn = s.status?.light === "on";
     if (s.camera !== "none") {
       const cam = el("button", undefined, pic ? "New picture" : "Camera");
       cam.disabled = busy.has(`${s.name}:cam`);
-      cam.onclick = () => void snapshot(s.name);
+      cam.onclick = () => void snapshot(s.name, false);
       actions.append(cam);
+      if (s.status?.light === "off") {
+        const lit = el("button", undefined, "Camera + light");
+        lit.disabled = busy.has(`${s.name}:cam`) || busy.has(`${s.name}:light`);
+        lit.onclick = () => void snapshot(s.name, true);
+        actions.append(lit);
+      }
     }
-    const lightOn = s.status?.light === "on";
     const light = el("button", undefined, lightOn ? "Light off" : "Light on");
     light.disabled = busy.has(`${s.name}:light`);
     light.onclick = () => void setLight(s.name, !lightOn);
@@ -270,6 +296,8 @@ function accept(r: ToolResult): boolean {
 }
 
 async function refresh(printer?: string) {
+  if (refreshing) return;
+  refreshing = true;
   refreshBtn.disabled = true;
   try {
     const target = printer ?? only;
@@ -281,15 +309,19 @@ async function refresh(printer?: string) {
   } catch (e) {
     showMessage(`Refresh failed: ${(e as Error).message}`, true);
   } finally {
+    refreshing = false;
     refreshBtn.disabled = false;
   }
 }
 
-async function snapshot(name: string) {
+async function snapshot(name: string, withLight = false) {
   busy.add(`${name}:cam`);
+  if (withLight) busy.add(`${name}:light`);
   render();
   try {
-    const r = await app.callServerTool({ name: "camera_snapshot", arguments: { printer: name } });
+    const r = withLight
+      ? await app.callServerTool({ name: "set_light", arguments: { printer: name, on: true, picture: true } })
+      : await app.callServerTool({ name: "camera_snapshot", arguments: { printer: name } });
     const img = (r.content ?? []).find((c) => c.type === "image") as
       | { data: string; mimeType: string }
       | undefined;
@@ -303,6 +335,7 @@ async function snapshot(name: string) {
     showMessage(`Camera failed: ${(e as Error).message}`, true);
   } finally {
     busy.delete(`${name}:cam`);
+    if (withLight) busy.delete(`${name}:light`);
     render();
   }
 }
@@ -345,8 +378,15 @@ app.onhostcontextchanged = (ctx) => applyContext(ctx);
 refreshBtn.onclick = () => void refresh();
 autoBox.onchange = () => {
   if (timer) clearInterval(timer);
-  timer = autoBox.checked ? setInterval(() => void refresh(), AUTO_MS) : undefined;
+  timer = autoBox.checked
+    ? setInterval(() => {
+        if (!document.hidden) void refresh();
+      }, AUTO_MS)
+    : undefined;
 };
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && autoBox.checked) void refresh();
+});
 
 await app.connect();
 applyContext(app.getHostContext());

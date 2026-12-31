@@ -3,9 +3,9 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { explainPrinterError } from "../errors.js";
 import { isActive, isRunning, type PrintEvent, printEvent } from "../printer/events.js";
-import { isCalibration, type RawReport } from "../printer/status.js";
+import { chamberLight, isCalibration, type RawReport } from "../printer/status.js";
 import { getPrinter } from "../printers.js";
-import { describeState, statusText } from "./printers.js";
+import { describeState, pictureWithLight, statusText } from "./printers.js";
 import { onPrinter, printerArg, progressReporter, READ, result, safe, type ToolEnv } from "./util.js";
 
 const DEFAULT_MINUTES = 3;
@@ -57,6 +57,7 @@ interface WaitArgs {
   until_percent?: number;
   until_layer?: number;
   snapshot?: boolean;
+  snapshot_with_light?: boolean;
 }
 
 interface WaitOptions {
@@ -146,9 +147,16 @@ async function waitForPrint(env: ToolEnv, args: WaitArgs, o: WaitOptions): Promi
     waited_min: waited,
     ...(state && "status" in state ? { status: state.status } : {}),
   };
-  if (!args.snapshot || !known) return result(lines.join("\n"), data);
+  if ((!args.snapshot && !args.snapshot_with_light) || !known) return result(lines.join("\n"), data);
   try {
+    if (args.snapshot_with_light) {
+      const { jpeg, light } = await pictureWithLight(env, name, signal);
+      lines.push(light);
+      return result(lines.join("\n"), {}, [{ data: jpeg.toString("base64"), mimeType: "image/jpeg" }]);
+    }
     const jpeg = await env.printers.snapshot(printer, { signal });
+    if (chamberLight(current.report) === "off")
+      lines.push("The chamber light is off; snapshot_with_light: true takes one with the light on.");
     return result(lines.join("\n"), {}, [{ data: jpeg.toString("base64"), mimeType: "image/jpeg" }]);
   } catch (e) {
     if (signal.aborted) throw e;
@@ -165,7 +173,7 @@ export function registerWaitTool(env: ToolEnv, known: string[]) {
     "wait_for_print",
     {
       title: "Wait for a print",
-      description: `Bambu Lab: waits until something happens to the running print and returns what: finished, failed or stopped, paused (also when the filament runs out), or a new error; with \`until_percent\` or \`until_layer\` also when that point is reached. When nothing is printing or the print is already paused, it returns after about 15 seconds. After \`max_minutes\` without an event it returns \`event: "still_printing"\` with the current status. In clients that support MCP tasks it runs as a task in the background for up to ${BACKGROUND_HOURS} hours, until the client disconnects. In others the call itself waits, ${DEFAULT_MINUTES} minutes by default, and many of them cut off calls that take longer than a few minutes. Only reads; it changes nothing on the printer.`,
+      description: `Bambu Lab: waits until something happens to the running print and returns what: finished, failed or stopped, paused (also when the filament runs out), or a new error; with \`until_percent\` or \`until_layer\` also when that point is reached. When nothing is printing or the print is already paused, it returns after about 15 seconds. After \`max_minutes\` without an event it returns \`event: "still_printing"\` with the current status. In clients that support MCP tasks it runs as a task in the background for up to ${BACKGROUND_HOURS} hours, until the client disconnects. In others the call itself waits, ${DEFAULT_MINUTES} minutes by default, and many of them cut off calls that take longer than a few minutes. Only reads, except \`snapshot_with_light\` which turns the chamber light on briefly for the picture.`,
       inputSchema: z.object({
         printer: printerArg(known),
         until_percent: z.number().int().min(1).max(100).optional().describe("Also return at this progress."),
@@ -179,6 +187,12 @@ export function registerWaitTool(env: ToolEnv, known: string[]) {
             `Longest wait, up to ${MAX_MINUTES}. Default ${DEFAULT_MINUTES}, as a background task ${BACKGROUND_HOURS} hours.`,
           ),
         snapshot: z.boolean().optional().describe("Add a camera picture of the moment it returns."),
+        snapshot_with_light: z
+          .boolean()
+          .optional()
+          .describe(
+            "Turn the chamber light on for the camera picture when it returns, then put the light back as it was (implies snapshot).",
+          ),
       }),
       annotations: READ,
     },

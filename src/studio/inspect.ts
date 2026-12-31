@@ -196,7 +196,14 @@ export async function inspect3mf(file: string, plate?: number): Promise<Inspecti
     if (str("brim_type")) out.brim = str("brim_type");
     const diff = ([] as unknown[]).concat(s.different_settings_to_system ?? []).map(String);
     const split = (v: string | undefined) => (v ? v.split(";").filter(Boolean) : []);
-    if (diff.some(Boolean)) out.changed_settings = { process: split(diff[0]), filament: split(diff[1]) };
+    // [process, every filament, printer]; without a trailing printer entry take everything after process.
+    const filDiffs = diff.length > 2 ? diff.slice(1, -1) : diff.slice(1);
+    if (diff.some(Boolean)) {
+      out.changed_settings = {
+        process: split(diff[0]),
+        filament: [...new Set(filDiffs.flatMap(split))],
+      };
+    }
   }
   if (!out.sliced) {
     const objects = parseModelObjects(decode(entries["3D/3dmodel.model"]));

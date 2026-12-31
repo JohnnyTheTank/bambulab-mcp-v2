@@ -128,7 +128,7 @@ export function statusText(states: PrinterState[]): string {
 const LIGHT_SETTLE_MS = 1500;
 
 /** A picture with the chamber light on. Afterwards the light is as it was, also when something failed. */
-async function pictureWithLight(env: ToolEnv, name: string, signal: AbortSignal) {
+export async function pictureWithLight(env: ToolEnv, name: string, signal: AbortSignal) {
   const { value } = await onPrinter(env, name, (p) => env.printers.report(p, { signal }));
   const before = chamberLight(value.report);
   const putBack = async (): Promise<string> => {
