@@ -17,15 +17,10 @@ import {
 } from "./ftps.js";
 import { verifyIdentity } from "./identity.js";
 import {
-  controlPrint,
   type Fan,
-  fetchReport,
+  MqttPool,
   type PrintAction,
   type StartPrintOptions,
-  setFan,
-  setLight,
-  setSpeedLevel,
-  startPrint,
   type WatchOptions,
   watchReports,
 } from "./mqtt.js";
@@ -52,6 +47,7 @@ export interface PrinterClient {
   watch(p: PrinterEntry, onReport: (report: RawReport) => boolean, o: WatchOptions): Promise<void>;
   setLight(p: PrinterEntry, on: boolean, o?: CallOptions): Promise<{ confirmed: boolean }>;
   control(p: PrinterEntry, action: PrintAction, o?: CallOptions): Promise<{ confirmed: boolean }>;
+  skipObjects(p: PrinterEntry, objectIds: number[], o?: CallOptions): Promise<{ confirmed: boolean }>;
   speed(p: PrinterEntry, level: 1 | 2 | 3 | 4, o?: CallOptions): Promise<{ confirmed: boolean }>;
   fan(p: PrinterEntry, fan: Fan, percent: number, o?: CallOptions): Promise<{ confirmed: boolean }>;
   startPrint(p: PrinterEntry, opts: StartPrintOptions, o?: CallOptions): Promise<{ confirmed: boolean }>;
@@ -67,6 +63,8 @@ export interface PrinterClient {
   discover(o?: CallOptions): Promise<Announcement[]>;
   /** The printer's address when it was found at another one than the printer list says. */
   movedTo(p: PrinterEntry): string | undefined;
+  /** Closes pooled printer connections when the server shuts down. */
+  close?: () => void;
 }
 
 const CAMERA_TIMEOUT_MS = 15_000;
@@ -81,6 +79,7 @@ export function realPrinterClient(config: Config): PrinterClient {
     signal: o?.signal,
     onBytes: o?.onBytes,
   });
+  const pool = new MqttPool();
   const relocator = new Relocator({
     listen: listenForPrinters,
     verify: (host, serial) => verifyIdentity(host, serial),
@@ -89,13 +88,14 @@ export function realPrinterClient(config: Config): PrinterClient {
   const at = <T>(p: PrinterEntry, o: CallOptions | undefined, call: (p: PrinterEntry) => Promise<T>) =>
     relocator.run(p, o?.signal, call);
   return {
-    report: (p, o) => at(p, o, (q) => fetchReport(q, mqtt(o))),
+    report: (p, o) => at(p, o, (q) => pool.fetchReport(q, mqtt(o))),
     watch: (p, onReport, o) => at(p, o, (q) => watchReports(q, onReport, o)),
-    setLight: (p, on, o) => at(p, o, (q) => setLight(q, on, mqtt(o))),
-    control: (p, action, o) => at(p, o, (q) => controlPrint(q, action, mqtt(o))),
-    speed: (p, level, o) => at(p, o, (q) => setSpeedLevel(q, level, mqtt(o))),
-    fan: (p, fan, percent, o) => at(p, o, (q) => setFan(q, fan, percent, mqtt(o))),
-    startPrint: (p, opts, o) => at(p, o, (q) => startPrint(q, opts, mqtt(o))),
+    setLight: (p, on, o) => at(p, o, (q) => pool.setLight(q, on, mqtt(o))),
+    control: (p, action, o) => at(p, o, (q) => pool.controlPrint(q, action, mqtt(o))),
+    skipObjects: (p, objectIds, o) => at(p, o, (q) => pool.skipObjects(q, objectIds, mqtt(o))),
+    speed: (p, level, o) => at(p, o, (q) => pool.setSpeedLevel(q, level, mqtt(o))),
+    fan: (p, fan, percent, o) => at(p, o, (q) => pool.setFan(q, fan, percent, mqtt(o))),
+    startPrint: (p, opts, o) => at(p, o, (q) => pool.startPrint(q, opts, mqtt(o))),
     snapshot: async (p, o) => {
       const protocol = cameraProtocol(p);
       const opts = { timeoutMs: o?.timeoutMs ?? CAMERA_TIMEOUT_MS, signal: o?.signal };
@@ -113,5 +113,6 @@ export function realPrinterClient(config: Config): PrinterClient {
     deleteFile: (p, remote, o) => at(p, o, (q) => deleteFile(q, remote, ftp(o))),
     discover: (o) => listenForPrinters(o),
     movedTo: (p) => relocator.movedTo(p),
+    close: () => pool.close(),
   };
 }

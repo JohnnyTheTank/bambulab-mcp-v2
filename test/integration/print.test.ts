@@ -353,3 +353,39 @@ describe("approval", () => {
     expect(c.printers.calls.filter((x) => x.method === "deleteFile")).toHaveLength(0);
   });
 });
+
+describe("skip_objects", () => {
+  const skipped = () => c.printers.calls.filter((x) => x.method === "skipObjects");
+
+  it("requires confirmation, merges already-skipped objects, and refuses idle or duplicate skips", async () => {
+    await setup({ reports: { a1: { ...PRINTING_REPORT, s_obj: [5] }, a1mini: PETG_SPOOL } });
+    // Idle printer is refused.
+    const idle = await c.call("skip_objects", { printer: "a1mini", object_ids: [8], confirm: true });
+    expect(idle.isError).toBe(true);
+    expect(idle.text).toMatch(/is not printing/);
+
+    // Already skipped ID is refused.
+    const dup = await c.call("skip_objects", { printer: "a1", object_ids: [5], confirm: true });
+    expect(dup.isError).toBe(true);
+    expect(dup.text).toMatch(/Object 5 is already skipped/);
+
+    // Without confirm: asks for approval with job and IDs.
+    const ask = await c.call("skip_objects", { printer: "a1", object_ids: [8, 12] });
+    expect(ask.isError).toBe(true);
+    expect(ask.text).toMatch(
+      /Skipping objects on a1[\s\S]*Job: bracket\. Object IDs: 8, 12\. Already skipped: 5\./,
+    );
+    expect(skipped()).toHaveLength(0);
+
+    // With confirm: sends cumulative obj_list [5, 8, 12].
+    const done = await c.call("skip_objects", { printer: "a1", object_ids: [8, 12], confirm: true });
+    expect(done.isError).toBe(false);
+    expect(done.text).toMatch(/a1: skipped objects 8, 12 in "bracket"\./);
+    expect(done.data).toMatchObject({ skipped: [8, 12], all_skipped: [5, 8, 12], confirmed: true });
+    expect(skipped()[0]!.args[0]).toEqual([5, 8, 12]);
+
+    // Status reflects skipped objects.
+    const st = await c.call("printer_status", { printer: "a1" });
+    expect(st.text).toMatch(/skipped objects: 5, 8, 12/);
+  });
+});

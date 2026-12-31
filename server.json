@@ -40,7 +40,7 @@
         },
         {
           "name": "BAMBU_ALLOW_CONTROL",
-          "description": "true: pause, resume, stop, speed, fans and deleting files on the SD card (default false)",
+          "description": "true: pause, resume, stop, skip objects, speed, fans and deleting files on the SD card (default false)",
           "isRequired": false
         },
         {

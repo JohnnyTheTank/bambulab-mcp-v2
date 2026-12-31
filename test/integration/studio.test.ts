@@ -757,7 +757,7 @@ describe("slice_model", () => {
 });
 
 describe("list_presets, inspect_3mf, open_in_bambu_studio", () => {
-  it("lists presets for the live nozzle or a given one", async () => {
+  it("lists presets for the live nozzle or a given one, and searches slicing settings", async () => {
     c = await connect(t);
     const r = await c.call("list_presets", { printer: "a1" });
     expect(r.text).toMatch(/Presets for Bambu Lab A1 0.4 nozzle:/);
@@ -766,6 +766,32 @@ describe("list_presets, inspect_3mf, open_in_bambu_studio", () => {
     const other = await c.call("list_presets", { printer: "a1", nozzle: 0.6, filter: "PETG" });
     expect(other.data!.printer).toBe("Bambu Lab A1 0.6 nozzle");
     expect((other.data!.filaments as unknown[]).length).toBe(2);
+
+    const searched = await c.call("list_presets", { printer: "a1", settings_filter: "wall" });
+    expect(searched.isError).toBe(false);
+    expect(searched.text).toMatch(/Settings matching "wall"/);
+    expect(searched.text).toMatch(/wall_loops=2 \[process\]/);
+    expect(searched.text).toMatch(/outer_wall_line_width=0\.42 \[process\]/);
+    expect(c.runner.exports).toHaveLength(1);
+    // Second search uses the cache instead of running Bambu Studio again.
+    const cached = await c.call("list_presets", { printer: "a1", settings_filter: "nozzle temperature" });
+    expect(cached.text).toMatch(/nozzle_temperature=220 \[filament\]/);
+    expect(c.runner.exports).toHaveLength(1);
+    // G-code and printer-only keys are never offered as editable settings.
+    const gcode = await c.call("list_presets", { printer: "a1", settings_filter: "gcode" });
+    expect(gcode.data!.settings).toEqual([]);
+  });
+
+  it("inserts pauses at requested layers via machine layer_change_gcode", async () => {
+    c = await connect(t);
+    const r = await c.call("slice_model", { printer: "a1", file: model, pause_at_layers: [25, 10, 10] });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(/Pauses: before layer 10, 25\./);
+    expect(r.data!.pause_at_layers).toEqual([10, 25]);
+    const sliced = await readEntryText(r.data!.output as string, "Metadata/project_settings.config");
+    const parsed = JSON.parse(sliced) as { layer_change_gcode?: string };
+    expect(parsed.layer_change_gcode).toContain("{if layer_num == 9 || layer_num == 24}");
+    expect(parsed.layer_change_gcode).toContain("M400 U1");
   });
 
   it("inspects a sliced file with its thumbnail", async () => {

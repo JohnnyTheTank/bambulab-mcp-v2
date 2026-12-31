@@ -25,9 +25,9 @@ Environment:
   BAMBU_PRINTERS_FILE       Printer list (default: ~/.config/bambulab-mcp-v2/printers.json)
   BAMBU_STUDIO_PATH         Bambu Studio executable or BambuStudio.app (default: auto-detect)
   BAMBU_FFMPEG_PATH         ffmpeg for the RTSP cameras of X1, H2 and P2 printers (default: ffmpeg)
-  BAMBU_ALLOW_CONTROL       true: pause, resume, stop, speed, fans, deleting files on the SD card
+  BAMBU_ALLOW_CONTROL       true: pause, resume, stop, skip objects, speed, fans, deleting files on the SD card
   BAMBU_ALLOW_PRINT         true: uploading files and starting prints
-  BAMBU_REQUIRE_DIALOG      true: stop, delete and start only after a dialog of the client
+  BAMBU_REQUIRE_DIALOG      true: stop, skip objects, delete and start only after a dialog of the client
 
 See https://github.com/JohnnyTheTank/bambulab-mcp-v2`;
 
@@ -35,7 +35,7 @@ export interface CliDeps {
   config: Config;
   out?: (text: string) => void;
   /** Asks one question in the terminal; replaced in tests. */
-  ask?: (question: string) => Promise<string>;
+  ask?: (question: string, opts?: { secret?: boolean }) => Promise<string>;
   /** For --check and the connection test of --init; replaced in tests. */
   printers?: PrinterClient;
   setup?: SetupDeps;
@@ -68,9 +68,80 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number | un
   return undefined;
 }
 
-function terminalAsk(): { ask: (q: string) => Promise<string>; close: () => void } {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  return { ask: (q) => rl.question(q), close: () => rl.close() };
+/** Masks secret input in interactive terminals so access codes are not echoed in plaintext. */
+function askSecret(question: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    const stdout = process.stdout;
+    stdout.write(question);
+    const wasRaw = stdin.isRaw;
+    stdin.setRawMode(true);
+    stdin.resume();
+    let value = "";
+    const onData = (chunk: Buffer) => {
+      for (const ch of chunk.toString("utf8")) {
+        if (ch === "\u0003") {
+          cleanup();
+          stdout.write("\n");
+          reject(new Error("Cancelled."));
+          return;
+        }
+        if (ch === "\r" || ch === "\n") {
+          cleanup();
+          stdout.write("\n");
+          resolve(value);
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          if (value.length > 0) {
+            value = value.slice(0, -1);
+            stdout.write("\b \b");
+          }
+          continue;
+        }
+        if (ch >= " ") {
+          value += ch;
+          stdout.write("*");
+        }
+      }
+    };
+    const cleanup = () => {
+      stdin.off("data", onData);
+      stdin.setRawMode(Boolean(wasRaw));
+      stdin.pause();
+    };
+    stdin.on("data", onData);
+  });
+}
+
+function terminalAsk(): {
+  ask: (q: string, opts?: { secret?: boolean }) => Promise<string>;
+  close: () => void;
+} {
+  let rl: ReturnType<typeof createInterface> | undefined;
+  const open = () => (rl ??= createInterface({ input: process.stdin, output: process.stdout }));
+  return {
+    ask: async (q, opts) => {
+      if (opts?.secret && process.stdin.isTTY) {
+        rl?.close();
+        rl = undefined;
+        return askSecret(q);
+      }
+      return open().question(q);
+    },
+    close: () => rl?.close(),
+  };
+}
+
+/** Suggests a valid printer short name from a discovered announcement. */
+export function suggestName(found: Announcement | undefined): string | undefined {
+  const raw = found?.name || found?.model;
+  if (!raw) return undefined;
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug && PRINTER_NAME.test(slug) ? slug : undefined;
 }
 
 async function readExisting(file: string): Promise<Record<string, unknown>> {
@@ -127,27 +198,35 @@ export async function initPrinter(deps: CliDeps): Promise<number> {
     );
     out("LAN Only Mode is not required, but the printer and this computer must be on the same network.\n");
 
-    const required = async (q: string, check?: (v: string) => string | undefined): Promise<string> => {
+    const required = async (
+      q: string,
+      check?: (v: string) => string | undefined,
+      opts?: { secret?: boolean; fallback?: string },
+    ): Promise<string> => {
       for (;;) {
-        const v = (await ask(q)).trim();
+        const raw = (await ask(q, opts?.secret ? { secret: true } : undefined)).trim();
+        const v = raw || opts?.fallback || "";
         const problem = v ? check?.(v) : "required";
         if (!problem) return v;
         out(`  ${problem}`);
       }
     };
-    const name = await required("Short name (a-z, 0-9, _ -), e.g. a1: ", (v) =>
-      PRINTER_NAME.test(v) ? undefined : "use a-z, 0-9, _ and -",
+    const found = await chooseFound(client, existing, ask, out);
+    const suggested = suggestName(found);
+    const name = await required(
+      `Short name (a-z, 0-9, _ -)${suggested ? ` [${suggested}]` : ", e.g. a1"}: `,
+      (v) => (PRINTER_NAME.test(v) ? undefined : "use a-z, 0-9, _ and -"),
+      { fallback: suggested },
     );
     if (existing[name] && !/^y/i.test(await ask(`"${name}" exists. Replace it? [y/N] `))) {
       out("Nothing changed.");
       return 1;
     }
-    const found = await chooseFound(client, existing, ask, out);
     const model =
       found?.model ?? studioModel(await required("Model (A1, A1 mini, P1S, X1 Carbon, H2D, …): "));
     const host = found?.host ?? (await required("IP address: "));
     const serial = found?.serial ?? (await required("Serial number: "));
-    const access = await required("Access code: ");
+    const access = await required("Access code: ", undefined, { secret: true });
     const note = (await ask("Note for the assistant (optional, e.g. 0.4 mm nozzle, AMS lite): ")).trim();
     const plateAnswer = (await ask(`Build plate (optional; ${PLATES.join(", ")}): `)).trim();
     const plate = PLATES.find((p) => p.toLowerCase() === plateAnswer.toLowerCase());

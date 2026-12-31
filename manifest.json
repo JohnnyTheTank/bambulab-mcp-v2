@@ -72,7 +72,7 @@
     "allow_control": {
       "type": "boolean",
       "title": "Allow print control",
-      "description": "Pause, resume and stop prints, change speed and fans, delete files on the SD card. Stopping and deleting still ask for your go-ahead in the chat.",
+      "description": "Pause, resume and stop prints, skip objects, change speed and fans, delete files on the SD card. Stopping, skipping objects and deleting still ask for your go-ahead in the chat.",
       "default": false,
       "required": false
     },

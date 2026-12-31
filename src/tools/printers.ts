@@ -128,7 +128,7 @@ export function statusText(states: PrinterState[]): string {
 const LIGHT_SETTLE_MS = 1500;
 
 /** A picture with the chamber light on. Afterwards the light is as it was, also when something failed. */
-async function pictureWithLight(env: ToolEnv, name: string, signal: AbortSignal) {
+export async function pictureWithLight(env: ToolEnv, name: string, signal: AbortSignal) {
   const { value } = await onPrinter(env, name, (p) => env.printers.report(p, { signal }));
   const before = chamberLight(value.report);
   const putBack = async (): Promise<string> => {
@@ -190,7 +190,10 @@ export function registerPrinterTools(env: ToolEnv, known: string[]) {
     safe(async ({ printer, full }, ctx) => {
       const states = await collectStatus(env, printer, { full, signal: ctx.mcpReq.signal });
       const failed = states.filter((s) => "error" in s);
-      const r = result(statusText(states), { printers: states });
+      const r = result(statusText(states), {
+        printers: states,
+        ...(env.config.allowControl ? { allow_control: true } : {}),
+      });
       return failed.length === states.length ? { ...r, isError: true } : r;
     }),
   );

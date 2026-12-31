@@ -579,6 +579,28 @@ describe.skipIf(!real)("with the real Bambu Studio", { timeout: 180_000 }, () =>
     expect(r.text).toMatch(/could not slice/);
   });
 
+  it("inserts M400 U1 before the requested 1-based layer and searches real settings", async () => {
+    const r = await c.call("slice_model", {
+      printer: "a1",
+      file: cube,
+      pause_at_layers: [6, 999],
+    });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(/Pauses: before layer 6, 999\./);
+    expect(r.text).toMatch(/Pause at layer 999 will not trigger: the print has only \d+ layers\./);
+    const gcode = await readEntryText(r.data!.output as string, "Metadata/plate_1.gcode");
+    expect(gcode).toMatch(/M73 L6[\s\S]{0,120}; pause before layer 6\nM400 U1/);
+    const info = await inspect3mf(r.data!.output as string);
+    expect(info.plates[0]!.object_ids?.length).toBeGreaterThan(0);
+
+    const searched = await c.call("list_presets", { printer: "a1", settings_filter: "ironing" });
+    expect(searched.isError, searched.text).toBe(false);
+    expect(searched.text).toMatch(/ironing_type=/);
+    const gcodeSearch = await c.call("list_presets", { printer: "a1", settings_filter: "gcode" });
+    const keys = (gcodeSearch.data!.settings as { key: string }[]).map((s) => s.key);
+    expect(keys.some((k) => /_gcode$|^post_process$/.test(k))).toBe(false);
+  });
+
   it("finds texts for error codes", () => {
     const dir = path.join(real!.systemPresets, "..", "..", "hms");
     expect(existsSync(dir)).toBe(true);

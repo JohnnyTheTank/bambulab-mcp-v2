@@ -88,6 +88,24 @@ describe("wait_for_print", () => {
     expect(r.images).toHaveLength(1);
   });
 
+  it("turns the chamber light on briefly for snapshot_with_light and hints when dark", async () => {
+    const dark: RawReport = { ...PRINTING_REPORT, lights_report: [{ node: "chamber_light", mode: "off" }] };
+    const plain = await wait([{ layer_num: 65 }], { until_layer: 65, snapshot: true }, dark);
+    expect(plain.text).toMatch(/chamber light is off; snapshot_with_light: true/);
+    expect(plain.images).toHaveLength(1);
+    await c.close();
+    await t.cleanup();
+
+    const lit = await wait([{ layer_num: 65 }], { until_layer: 65, snapshot_with_light: true }, dark);
+    expect(lit.text).toMatch(/has reached layer 65/);
+    expect(lit.text).toMatch(/The light is off again\./);
+    expect(lit.images).toHaveLength(1);
+    expect(c.printers.calls.filter((x) => x.method === "setLight").map((x) => x.args[0])).toEqual([
+      true,
+      false,
+    ]);
+  });
+
   it("says when nothing happened in time", async () => {
     const r = await wait([{ mc_percent: 43 }, "time is up"]);
     expect(r.isError).toBe(false);

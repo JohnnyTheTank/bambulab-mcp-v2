@@ -54,7 +54,14 @@ describe("tools/list", () => {
     t = await testEnv({ env: { BAMBU_ALLOW_CONTROL: "true" } });
     c = await connect(t);
     let names = (await c.client.listTools()).tools.map((x) => x.name);
-    expect(names).toEqual([...DEFAULT_TOOLS, "control_print", "set_speed", "set_fan", "delete_file"]);
+    expect(names).toEqual([
+      ...DEFAULT_TOOLS,
+      "control_print",
+      "skip_objects",
+      "set_speed",
+      "set_fan",
+      "delete_file",
+    ]);
     await c.close();
     await t.cleanup();
     t = await testEnv({ env: { BAMBU_ALLOW_PRINT: "yes" } });

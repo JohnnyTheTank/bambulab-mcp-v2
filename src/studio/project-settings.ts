@@ -234,6 +234,16 @@ function kindOf(lib: PresetLibrary, key: string, value: unknown): string | undef
   return kind ?? (Array.isArray(value) ? undefined : "process");
 }
 
+/** Whether `slice_model` accepts `key` as a process or filament setting (never G-code, scripts or printer settings). */
+export function editableSettingKind(
+  lib: PresetLibrary,
+  key: string,
+  value: unknown,
+): "process" | "filament" | undefined {
+  const kind = kindOf(lib, key, value);
+  return kind === "process" || kind === "filament" ? kind : undefined;
+}
+
 /** The presets a project without a list of its changes has to be compared with, if all are known here. */
 export function referencePresets(
   lib: PresetLibrary,

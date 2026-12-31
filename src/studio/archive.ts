@@ -2,7 +2,8 @@
  * 3MF files are ZIP archives. Read and rewritten with fflate in the server, so it works the same
  * on macOS, Windows and Linux without unzip or zip on PATH.
  */
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { strFromU8, strToU8, type Unzipped, unzipSync, type ZippableFile, zipSync } from "fflate";
 
 export async function readArchive(file: string, wanted?: (name: string) => boolean): Promise<Unzipped> {
@@ -39,9 +40,14 @@ export async function patchArchive(
   }
   const zippable: Record<string, ZippableFile> = {};
   for (const [name, data] of Object.entries(entries)) zippable[name] = [data, { level: levelFor(name) }];
-  const tmp = `${out}.tmp-${process.pid}`;
-  await writeFile(tmp, zipSync(zippable));
-  await rename(tmp, out);
+  const tmp = `${out}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, zipSync(zippable));
+    await rename(tmp, out);
+  } catch (e) {
+    await rm(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** Builds a ZIP in memory; for tests and fakes. */

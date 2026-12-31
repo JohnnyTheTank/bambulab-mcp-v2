@@ -26,6 +26,16 @@ describe("dashboard", () => {
     const r = await c.call("show_dashboard");
     expect(r.text).toMatch(/^Printer dashboard opened\.\na1: RUNNING/);
     expect((r.data!.printers as unknown[]).length).toBe(3);
+    expect(r.data!.allow_control).toBeUndefined();
+    await c.close();
+    await t.cleanup();
+
+    t = await testEnv({ env: { BAMBU_ALLOW_CONTROL: "true" } });
+    c = await connect(t, { apps: true });
+    const withControl = await c.call("show_dashboard");
+    expect(withControl.data!.allow_control).toBe(true);
+    const statusWithControl = await c.call("printer_status", { printer: "a1" });
+    expect(statusWithControl.data!.allow_control).toBe(true);
   });
 
   it("serves one self-contained page", async () => {
@@ -131,27 +141,28 @@ describe("cli", () => {
     expect(await readFile(t.printersFile, "utf8")).toBe(before);
   });
 
-  it("--init offers the printers on the network and makes a found one prove itself", async () => {
+  it("--init offers the printers on the network, suggests a name and makes a found one prove itself", async () => {
     t = await testEnv();
     const fake = fakePrinters({ garage: IDLE_REPORT });
     fake.announced.push(
       { serial: PRINTERS.a1.serial, host: "192.168.1.50", model: "A1" },
       { serial: "0390NEWSERIAL", host: "192.168.1.88", model: "P1S", name: "Garage" },
     );
-    const asked: string[] = [];
+    const asked: { q: string; secret?: boolean }[] = [];
     const strict: unknown[] = [];
     const report = fake.client.report;
     fake.client.report = async (p, o) => {
       strict.push(p.strictTls);
       return report(p, o);
     };
-    const answers = ["garage", "2", "1", "CODE", "", ""];
+    // Invalid selection "2", then "1" (Garage), Enter accepts suggested "garage", then access code + empty note/plate.
+    const answers = ["2", "1", "", "CODE", "", ""];
     const out: string[] = [];
     const code = await runCli(["--init"], {
       config: t.config,
       out: (s) => out.push(s),
-      ask: async (q) => {
-        asked.push(q);
+      ask: async (q, opts) => {
+        asked.push({ q, secret: opts?.secret });
         return answers.shift() ?? "";
       },
       printers: fake.client,
@@ -159,7 +170,9 @@ describe("cli", () => {
     expect(code).toBe(0);
     expect(out.join("\n")).toMatch(/ {2}1\) P1S, "Garage", 192\.168\.1\.88, serial 0390NEWSERIAL/);
     expect(out.join("\n")).toMatch(/enter a number from 1 to 1/);
-    expect(asked.join()).not.toMatch(/IP address|Serial number|Model/);
+    expect(asked.map((a) => a.q).join()).not.toMatch(/IP address|Serial number|Model/);
+    expect(asked.find((a) => /Short name/.test(a.q))?.q).toContain("[garage]");
+    expect(asked.find((a) => /Access code/.test(a.q))?.secret).toBe(true);
     expect(strict).toEqual([true]);
     const list = JSON.parse(await readFile(t.printersFile, "utf8"));
     expect(list.garage).toEqual({
