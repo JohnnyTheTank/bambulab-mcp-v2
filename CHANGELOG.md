@@ -1,5 +1,16 @@
 # Changelog — bambulab-mcp-v2
 
+## 1.7.0 — 2026-12-31
+
+- **New:** `skip_objects` skips one or more failed objects in a running print by their numeric `identify_id` (behind `BAMBU_ALLOW_CONTROL=true`, with approval). `inspect_3mf` now includes `object_ids` per plate, and `printer_status` reports `skipped_objects`. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **New:** `slice_model` supports `pause_at_layers` to insert standard `M400 U1` pauses before the given 1-based layer numbers (for magnets, nuts or manual colour changes), and warns when a layer exceeds the print's height. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **New:** `list_presets` accepts `settings_filter` to search editable process and filament setting keys and their default values (cached per printer preset, excluding G-code, scripts and printer settings). ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **New:** `wait_for_print` accepts `snapshot_with_light: true` to switch the chamber light on briefly for the picture and put it back afterwards, and notes when `snapshot: true` runs with the light off. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **Changed:** MQTT calls now reuse one warm TLS+MQTT session per printer configuration with a 45 s idle timeout (`MqttPool`), reducing handshake overhead and printer connection churn. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **Changed:** The live dashboard prevents overlapping auto-refreshes, pauses polling while hidden, adds a **Camera + light** button, shows nozzle, speed, active fans, skipped objects, `moved_to` notices, clickable Bambu Wiki links for HMS error codes, and—when `BAMBU_ALLOW_CONTROL=true`—Pause/Resume and speed controls. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **Changed:** `--init` now discovers printers on the network first, suggests a short name from the discovered printer, and masks the access code in interactive terminals. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+- **Fixed:** `inspect_3mf` collects changed filament settings across all filaments of a multi-filament 3MF instead of only the first, and `patchArchive` uses unique temporary filenames with cleanup on failure. ([#18](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/18))
+
 ## 1.6.0 — 2026-12-29
 
 - **New:** `open_in_bambu_connect` opens a sliced `.gcode.3mf` in Bambu Connect (Windows and macOS). You choose printer and filament there and press Send, also with a printer in cloud mode. Contributed by midhunmonachan. ([#15](https://github.com/JohnnyTheTank/bambulab-mcp-v2/pull/15), for [#11](https://github.com/JohnnyTheTank/bambulab-mcp-v2/issues/11))
